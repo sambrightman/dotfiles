@@ -157,3 +157,37 @@ printf '%s%s%s%s%s\n' "$prompt" "$model_part" "$context_part" "$cache_part" "$li
 # From a cache that statusline-services.py refreshes in the background, so
 # this never waits on the network; nothing is printed outside such a project.
 python3 ~/.claude/statusline-services.py "$cwd" 2>/dev/null
+
+# --- Third line: a cargo-mutants run in this directory ----------------------
+# While one runs (no end time yet) and for 10 minutes after it ends: how
+# many of how many, caught, missed, timeouts, the time taken, and the mutant
+# last finished. A run killed midway is dropped once its file goes 15
+# minutes without a write. Costs one stat outside a run. outcomes.json's
+# total_mutants counts those done so far; the plan is mutants.json.
+outcomes="$cwd/mutants.out/outcomes.json"
+if [ -f "$outcomes" ]; then
+  written=$(stat -f %m "$outcomes" 2>/dev/null || stat -c %Y "$outcomes" 2>/dev/null)
+  if [ -n "$written" ] && [ $((now - written)) -lt 900 ]; then
+    planned=$(jq length "$cwd/mutants.out/mutants.json" 2>/dev/null)
+    jq -r --argjson now "$now" --argjson written "$written" --arg planned "${planned:-?}" \
+      --arg dim "$dim" --arg reset "$reset" --arg red "$red" --arg green "$green" \
+      --arg yellow "$yellow" --arg bold "$bold" '
+      def secs: sub("\\.[0-9]+Z$"; "Z") | fromdate;
+      def dur: if . >= 3600 then "\(. / 3600 | floor)h \(. % 3600 / 60 | floor)m"
+               elif . >= 60 then "\(. / 60 | floor)m" else "\(. | floor)s" end;
+      (.end_time == null) as $running
+      | select($running or ($now - $written) < 600)
+      | (.outcomes | map(select(.scenario | type == "object")) | length) as $done
+      | (.start_time | secs) as $start
+      | ((if $running then $now else (.end_time | secs) end) - $start) as $took
+      | (.outcomes | map(select(.scenario | type == "object")) | last
+         | .scenario.Mutant | "\(.file | split("/") | last) \(.function.function_name // "")") as $last
+      | [ "\($bold)mutants\($reset) \($done)/\($planned)\(if $running then "" else " done" end)",
+          "\($green)\(.caught) caught\($reset)",
+          (if .missed > 0 then "\($red)\(.missed) missed\($reset)" else "0 missed" end),
+          (if .timeout > 0 then "\($yellow)\(.timeout) timeout\($reset)" else empty end),
+          "\($dim)\($took | dur)\($reset)",
+          (if $running and $last != null then "\($dim)last: \($last)\($reset)" else empty end)
+        ] | join(" \($dim)·\($reset) ")' "$outcomes" 2>/dev/null
+  fi
+fi
