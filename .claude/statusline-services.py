@@ -250,7 +250,7 @@ def fetch_billing():
     if report is None:
         raise PermissionError("the token cannot read billing")
     private = {}  # repository name -> whether it's private, asked once each
-    minutes = free_amount = spent = 0.0
+    minutes = free_amount = spent = public_minutes = 0.0
     billed = False  # any minutes paid for, so the allowance is used up
     linux_price = LINUX_MINUTE_PRICE
     for item in (report or {}).get("usageItems") or []:
@@ -266,6 +266,7 @@ def fetch_billing():
             info = gh(f"repos/{login}/{name}")  # gh's own login, which can see them
             private[name] = bool(info and info.get("private"))
         if name and not private[name]:
+            public_minutes += item.get("quantity") or 0
             continue
         minutes += item.get("quantity") or 0
         free_amount += item.get("discountAmount") or 0
@@ -277,7 +278,8 @@ def fetch_billing():
     free_used = free_amount / linux_price
     if billed:  # GitHub rounds to whole minutes, so the sum can fall a little short
         free_used = max(free_used, free_total)
-    return {"minutes": minutes, "freeUsed": min(free_used, free_total), "spent": spent, "freeTotal": free_total}
+    return {"minutes": minutes, "freeUsed": min(free_used, free_total), "spent": spent, "freeTotal": free_total,
+            "publicMinutes": public_minutes}
 
 
 # --- App Store Connect ------------------------------------------------------
@@ -592,7 +594,9 @@ def show_triggers(triggers, icon):
     if isinstance(triggers, str):  # saved by an older version of this script
         return f"{DIM}{triggers}{RESET}"
     marks = [icon(TRIGGERS[name]) for name in triggers if name in TRIGGERS]
-    return f"{DIM}{' '.join(marks)}{RESET}"
+    # a Nerd Font glyph draws wider than its one cell: room after the last
+    tail = " " if marks and ord(marks[-1][-1]) >= 0xE000 else ""
+    return f"{DIM}{' '.join(marks)}{tail}{RESET}"
 
 
 def allowance(used, total, unit, approximate=False):
@@ -621,7 +625,11 @@ def show_github(cache, icon):
         parts.append(show_triggers(github["triggers"], icon))
     billing = cache.get("billing") or {}
     if not github.get("private"):
-        parts.append(f"{DIM}public: Actions free{RESET}")
+        # Minutes in public repositories are free: their total this month,
+        # if the billing report can be read, else nothing.
+        # as the allowance below, with no end to it, and nothing to pay
+        if "publicMinutes" in billing:
+            parts.append(link(f"{GREEN}{billing['publicMinutes']:.0f}{RESET}{DIM}/∞m free{RESET}", GITHUB_USAGE))
     elif billing.get("needsScope"):
         parts.append(f"{DIM}minutes: no billing token{RESET}")
     elif "minutes" in billing:
