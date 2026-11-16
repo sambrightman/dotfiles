@@ -19,3 +19,4 @@ bin/python
 .claude/
 CLAUDE.md
 AGENTS.md
+target.noindex/
