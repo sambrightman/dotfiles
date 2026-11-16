@@ -111,9 +111,30 @@ fi
 # Only claude.ai Pro and Max accounts get them, after the first reply.
 # Each is followed by where it would end at the rate it has been used this
 # window, "↗104%", and when that passes 100% with more than a tenth of the
-# window still to go, how long it would then be out until the reset, in
-# red: "(↗ out 1h 20m)". No projection in a window's first twentieth, when
+# window still to go, how long it would then be locked out before the
+# reset, in red: "(-1h 20m)". No projection in a window's first twentieth, when
 # a few minutes' use would say too much.
+#
+# Claude Code doesn't pass the Fable weekly window, so it comes from the
+# claude.ai usage endpoint that /usage reads, with Claude Code's own login.
+# The fetch runs in the background at most every two minutes, and the line
+# shows what the last one saved, if it is under 15 minutes old.
+usage_cache="$HOME/.cache/claude-statusline/usage.json"
+if echo "$input" | jq -e '.rate_limits' >/dev/null 2>&1; then
+  stamp="$usage_cache.fetched"
+  if [ ! -f "$stamp" ] || [ $((now - $(stat -f %m "$stamp"))) -ge 120 ]; then
+    mkdir -p "${usage_cache%/*}" && touch "$stamp"
+    ( token=$(security find-generic-password -s "Claude Code-credentials" -w \
+        | jq -r '.claudeAiOauth.accessToken // empty') && [ -n "$token" ] \
+      && curl -sf -m 15 https://api.anthropic.com/api/oauth/usage \
+        -H "Authorization: Bearer $token" -H "anthropic-beta: oauth-2025-04-20" \
+        -o "$usage_cache.$$" \
+      && mv "$usage_cache.$$" "$usage_cache"; rm -f "$usage_cache.$$" ) >/dev/null 2>&1 &
+  fi
+  if [ -f "$usage_cache" ] && [ $((now - $(stat -f %m "$usage_cache"))) -lt 900 ]; then
+    usage=$(jq -c . "$usage_cache" 2>/dev/null)
+  fi
+fi
 percent_colour() {  # percentage -> its colour
   if [ "$1" -ge 90 ]; then echo "$red"; elif [ "$1" -ge 70 ]; then echo "$yellow"; else echo "$green"; fi
 }
@@ -126,21 +147,27 @@ while read -r label used resets projected out; do
   if [ "$projected" != "-" ] && [ "$projected" -gt "$used" ]; then
     projection=" $(percent_colour "$projected")↗${projected}%${reset}"
   fi
-  [ "$out" != "-" ] && projection+=" ${red}(↗ out $(until_reset $((now + out))))${reset}"
+  [ "$out" != "-" ] && projection+=" ${red}(-$(until_reset $((now + out))))${reset}"
   limits_part+=" ${dim}·${reset} $(percent_colour "$used")${label} ${used}%${reset}${projection}${when}"
-done < <(echo "$input" | jq -r --argjson now "$now" '
-  .rate_limits // {} | to_entries[]
-  | select(.key == "five_hour" or .key == "seven_day")
-  | (if .key == "five_hour" then 18000 else 604800 end) as $window
-  | (.value.used_percentage // 0) as $used
-  | .value.resets_at as $reset
+done < <(echo "$input" | jq -r --argjson now "$now" --argjson usage "${usage:-null}" '
+  (.rate_limits // {}) as $limits
+  | ([["5h", 18000, $limits.five_hour], ["7d", 604800, $limits.seven_day]][]
+     | select(.[2] != null) | {label: .[0], window: .[1], used: .[2].used_percentage, resets: .[2].resets_at}),
+    ($usage.limits // [] | .[]
+     | select(.kind == "weekly_scoped" and .scope.model.display_name == "Fable")
+     | {label: "Fable", window: 604800, used: .percent,
+        resets: (.resets_at | sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601)}
+     | select(.resets > $now))
+  | .window as $window
+  | (.used // 0) as $used
+  | .resets as $reset
   | (if $reset == null then null else $window - ($reset - $now) end) as $elapsed
   | (if $elapsed != null and $elapsed >= $window / 20 and $used > 0
      then $used / $elapsed else null end) as $rate
   | (if $rate == null then null else $used + $rate * ($reset - $now) end) as $projected
   | (if $projected != null and $projected > 100
      then $reset - ($now + (100 - $used) / $rate) else null end) as $out
-  | [(if .key == "five_hour" then "5h" else "7d" end),
+  | [.label,
      ($used | round | tostring),
      ($reset // "-" | tostring),
      (if $projected == null then "-" else ($projected | round | tostring) end),
