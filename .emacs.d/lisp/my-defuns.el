@@ -74,6 +74,22 @@ One prefix argument to FORCE, two prefix arguments to prompt for PATH and FORCE.
        (warn "Repository not initialized")
        nil))))
 
+(defun my/git-containing-refs ()
+  "Show Git refs containing the revision at point in Magit."
+  (interactive)
+  (require 'magit)
+  (let* ((info (vc-annotate-extract-revision-at-line))
+         (rev (car info))
+         (default-directory
+          (if (cdr info)
+              (file-name-directory (cdr info))
+            default-directory)))
+    (unless rev
+      (user-error "No revision on this line"))
+    (magit-refs-setup-buffer
+     "HEAD"
+     (list (concat "--contains=" rev)))))
+
 (defun my/function--shut-up (func &rest args)
   "Silence FUNC(ARGS) with advice."
   (shut-up
