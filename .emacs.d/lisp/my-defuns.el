@@ -339,5 +339,26 @@ Otherwise add CONDA_PREFIX/bin/* to it."
             (message "killed %s" name)
           (message "failed to kill %s" name))))))
 
+(defun my/frame-title ()
+  "Return the title currently displayed for the selected frame, if knowable."
+  (if (display-graphic-p)
+      (or (frame-parameter nil 'title)
+          (frame-parameter nil 'name))
+    (or (frame-parameter nil 'my/tty-title)
+        (and (bound-and-true-p xterm-set-window-title)
+             (format-mode-line frame-title-format))
+        "")))
+
+(defun my/set-title (title)
+  "Set the GUI window title or terminal title of the selected frame to TITLE.
+In a GUI frame, an empty TITLE reverts to the default (`frame-title-format')."
+  (interactive (list (read-string "Title: " (my/frame-title))))
+  (if (display-graphic-p)
+      (set-frame-parameter nil 'title (unless (string-empty-p title) title))
+    (set-frame-parameter nil 'my/tty-title title)
+    (send-string-to-terminal (format "\e]2;%s\a" title) (frame-terminal))))
+
+; (global-set-key (kbd "C-c t") #'my/set-frame-title)
+
 (provide 'my-defuns)
 ;;; my-defuns.el ends here
