@@ -577,70 +577,84 @@ function profile_bash() {
     paste "${timing_file}" "${trace_file}" | less
 }
 
-# declare -i __BASHARG_CMD_INDEX=0
-# declare -i __BASHARG_ARG_INDEX
-# declare -i __BASHARG_ARG_TARGET_INDEX=0
-# declare -i __BASHARG_ARG_MAX_INDEX=0
-# declare -i __BASHARG_INSERT_START=0
-# declare -i __BASHARG_INSERT_END=0
-# declare -i __BASHARG_PREV_POINT=0
+# Cycle through any argument of previous commands, not only the last one:
+#   M-.  previous command    M->  next command    M-,  previous argument
+declare -i __BASHARG_CMD_INDEX=0     # history offset in use (-1 = newest, 0 = none yet)
+declare -i __BASHARG_ARG_INDEX=0     # index of the word currently inserted
+__BASHARG_ARG_TARGET_INDEX=          # index wanted; empty means the last word
+declare -i __BASHARG_INSERT_START=0
+declare -i __BASHARG_INSERT_END=0
+declare -i __BASHARG_PREV_POINT=0
 
-# __basharg_insert() {
-#     # local cmd args
-#     local arg
+# Print the index of the word chosen from history entry $1 (a negative offset),
+# then the word itself: word $2, or the last word if $2 is empty or too high.
+# Only call this in a command substitution. In a key binding `history -p`
+# deletes the newest entry before expanding, unless `history -s` ran first, and
+# in a command substitution `history -s` adds its entry without deleting one.
+__basharg_word() {
+    local event index=$2 max=0
+    unset HISTCONTROL HISTIGNORE # so that the next line always adds an entry
+    history -s __basharg_word
+    event="!-$((1 - $1))" # one further back, to skip the entry just added
+    history -p "${event}:0" >/dev/null 2>&1 || return 1
+    while history -p "${event}:$((max + 1))" >/dev/null 2>&1; do
+        ((max++))
+    done
+    [[ -z ${index} ]] || ((index > max)) && index=${max}
+    echo "${index}"
+    history -p "${event}:${index}"
+}
 
-#     # cmd=$(fc -ln ${__BASHARG_CMD_INDEX} ${__BASHARG_CMD_INDEX})
-#     # args=($cmd)
-#     # __BASHARG_ARG_MAX_INDEX=$((${#args[@]} - 1))
+__basharg_insert() { # $1: history offset, $2: wanted word index
+    local out arg
+    out=$(__basharg_word "$1" "$2") || return 1
+    arg=${out#*$'\n'}
+    __BASHARG_CMD_INDEX=$1
+    __BASHARG_ARG_TARGET_INDEX=$2
+    __BASHARG_ARG_INDEX=${out%%$'\n'*}
 
-#     __BASHARG_ARG_MAX_INDEX=0
-#     while history -p \!${__BASHARG_CMD_INDEX}:$((__BASHARG_ARG_MAX_INDEX + 1)) >/dev/null 2>&1; do
-#         ((__BASHARG_ARG_MAX_INDEX++))
-#     done
+    if ((READLINE_POINT != __BASHARG_PREV_POINT)); then
+        __BASHARG_INSERT_START=${READLINE_POINT}
+        __BASHARG_INSERT_END=${READLINE_POINT}
+    fi
 
-#     __BASHARG_ARG_TARGET_INDEX=${__BASHARG_ARG_INDEX:-${__BASHARG_ARG_MAX_INDEX}}
-#     __BASHARG_ARG_INDEX=$((__BASHARG_ARG_TARGET_INDEX > __BASHARG_ARG_MAX_INDEX ? __BASHARG_ARG_MAX_INDEX : __BASHARG_ARG_TARGET_INDEX))
-#     arg=$(history -p \!${__BASHARG_CMD_INDEX}:${__BASHARG_ARG_INDEX})
+    READLINE_LINE="${READLINE_LINE:0:__BASHARG_INSERT_START}${arg}${READLINE_LINE:__BASHARG_INSERT_END}"
+    __BASHARG_INSERT_END=$((__BASHARG_INSERT_START + ${#arg}))
+    READLINE_POINT=${__BASHARG_INSERT_END}
+    __BASHARG_PREV_POINT=${READLINE_POINT}
+}
 
-#     if ((__BASHARG_INSERT_END == 0 || READLINE_POINT != __BASHARG_PREV_POINT)); then
-#         __BASHARG_INSERT_START=$READLINE_POINT
-#     fi
+__basharg_command_cycle_prev() {
+    __basharg_insert $((__BASHARG_CMD_INDEX - 1)) "${__BASHARG_ARG_TARGET_INDEX}"
+}
 
-#     READLINE_LINE="${READLINE_LINE:0:__BASHARG_INSERT_START}${arg}${READLINE_LINE:__BASHARG_INSERT_END}"
-#     __BASHARG_INSERT_END=$((__BASHARG_INSERT_START + ${#arg}))
-#     READLINE_POINT=${__BASHARG_INSERT_END}
-#     __BASHARG_PREV_POINT=${READLINE_POINT}
-# }
+__basharg_command_cycle_next() {
+    ((__BASHARG_CMD_INDEX < -1)) || return
+    __basharg_insert $((__BASHARG_CMD_INDEX + 1)) "${__BASHARG_ARG_TARGET_INDEX}"
+}
 
-# __basharg_command_cycle_prev() {
-#     ((__BASHARG_CMD_INDEX--))
-#     __BASHARG_ARG_INDEX=${__BASHARG_ARG_TARGET_INDEX}
-#     __basharg_insert
-# }
+__basharg_argument_cycle() {
+    if ((__BASHARG_CMD_INDEX == 0)); then
+        __basharg_insert -1 ''
+    elif ((__BASHARG_ARG_INDEX > 0)); then
+        __basharg_insert ${__BASHARG_CMD_INDEX} $((__BASHARG_ARG_INDEX - 1))
+    else
+        __basharg_insert ${__BASHARG_CMD_INDEX} ''
+    fi
+}
 
-# __basharg_command_cycle_next() {
-#     __BASHARG_CMD_INDEX=$((__BASHARG_CMD_INDEX < -1 ? __BASHARG_CMD_INDEX + 1 : __BASHARG_CMD_INDEX))
-#     __BASHARG_ARG_INDEX=${__BASHARG_ARG_TARGET_INDEX}
-#     __basharg_insert
-# }
+__basharg_disable() {
+    bind -r '\e,'
+    bind '"\e.": yank-last-arg'
+    bind '"\e>": end-of-history'
+}
 
-# __basharg_argument_cycle() {
-#     __BASHARG_ARG_INDEX=${__BASHARG_ARG_INDEX:+$(((__BASHARG_ARG_INDEX + __BASHARG_ARG_MAX_INDEX) % (__BASHARG_ARG_MAX_INDEX + 1)))}
-#     __basharg_insert
-# }
+bind -x '"\e.": __basharg_command_cycle_prev'
+bind -x '"\e>": __basharg_command_cycle_next'
+bind -x '"\e,": __basharg_argument_cycle'
 
-# __basharg_disable() {
-#     bind -r '\e.'
-#     bind -r '\e,'
-#     bind -r '\e>'
-#     bind '"\e.": insert-last-argument'
-#     bind '"\e.": yank-last-arg'
-# }
-
-# bind -x '"\e.": __basharg_command_cycle_prev'
-# bind -x '"\e>": __basharg_command_cycle_next'
-# bind -x '"\e,": __basharg_argument_cycle'
-
-# PROMPT_COMMAND+='unset __BASHARG_ARG_INDEX; __BASHARG_CMD_INDEX=0; __BASHARG_ARG_TARGET_INDEX=0; __BASHARG_ARG_MAX_INDEX=0; __BASHARG_INSERT_START=0; __BASHARG_INSERT_END=0; __BASHARG_PREV_POINT=0'
+# Inline assignments, not a function: PROMPT_COMMAND is exported, and child
+# shells that do not read this file would not have the function.
+PROMPT_COMMAND="${PROMPT_COMMAND:+${PROMPT_COMMAND};}__BASHARG_CMD_INDEX=0 __BASHARG_ARG_INDEX=0 __BASHARG_ARG_TARGET_INDEX= __BASHARG_INSERT_START=0 __BASHARG_INSERT_END=0 __BASHARG_PREV_POINT=0"
 
 require ~/.bash_work
