@@ -43,7 +43,7 @@ PROMPT = "P> "
 PROFILE_PROMPT = "]$ "  # how the prompt ends when run(profile=True)
 # The command in use, wrapped, alone, and from the first key on.
 PLAIN = (
-    "YANK_ANY_CONTEXT=0\nYANK_ANY_BORDER=0\nYANK_ANY_PREVIEW_ALIGN=none\nYANK_ANY_PREVIEW_OFFSET=1\n"
+    "YANK_ANY_CONTEXT=0\nYANK_ANY_BORDER=0\nYANK_ANY_PREVIEW_ALIGN=none\nYANK_ANY_PREVIEW_WRAP=1\nYANK_ANY_PREVIEW_OFFSET=1\n"
     "YANK_ANY_PREVIEW_LAZY=0\n"
 )
 RULE = "‹" + "─" * 80 + "›"  # the border at 80 columns
@@ -681,7 +681,7 @@ class Display(YankAnyTest):
 class Preview(YankAnyTest):
     """The border, the neighbouring commands, and the settings for them."""
 
-    settings = "YANK_ANY_PREVIEW_ALIGN=none\nYANK_ANY_PREVIEW_OFFSET=1\nYANK_ANY_PREVIEW_LAZY=0\n"
+    settings = "YANK_ANY_PREVIEW_ALIGN=none\nYANK_ANY_PREVIEW_WRAP=1\nYANK_ANY_PREVIEW_OFFSET=1\nYANK_ANY_PREVIEW_LAZY=0\n"
 
     def test_default(self):
         self.check_screen(
@@ -719,21 +719,21 @@ class Preview(YankAnyTest):
         self.check_screen(
             commands("echo z", *HISTORY, "echo d1") + ["echo X:" + PREV * 3],
             ["d1", RULE, "‹echo a1 a2 a3›", "echo b1 «b2»", '‹echo "c 1" c2 c3 c4›', RULE, "P> echo X:b2"],
-            settings="YANK_ANY_PREVIEW_ALIGN=none\nYANK_ANY_PREVIEW_OFFSET=1\nYANK_ANY_CONTEXT=1\n",
+            settings="YANK_ANY_PREVIEW_ALIGN=none\nYANK_ANY_PREVIEW_WRAP=1\nYANK_ANY_PREVIEW_OFFSET=1\nYANK_ANY_CONTEXT=1\n",
         )
 
     def test_no_context(self):
         self.check_screen(
             commands(*HISTORY) + ["echo X:" + PREV * 2],
             ["c 1 c2 c3 c4", RULE, "echo b1 «b2»", RULE, "P> echo X:b2"],
-            settings="YANK_ANY_PREVIEW_ALIGN=none\nYANK_ANY_PREVIEW_OFFSET=1\nYANK_ANY_CONTEXT=0\n",
+            settings="YANK_ANY_PREVIEW_ALIGN=none\nYANK_ANY_PREVIEW_WRAP=1\nYANK_ANY_PREVIEW_OFFSET=1\nYANK_ANY_CONTEXT=0\n",
         )
 
     def test_no_border(self):
         self.check_screen(
             commands(*HISTORY) + ["echo X:" + PREV * 2],
             ["c 1 c2 c3 c4", "‹echo a1 a2 a3›", "echo b1 «b2»", '‹echo "c 1" c2 c3 c4›', "P> echo X:b2"],
-            settings="YANK_ANY_PREVIEW_ALIGN=none\nYANK_ANY_PREVIEW_OFFSET=1\nYANK_ANY_BORDER=0\n",
+            settings="YANK_ANY_PREVIEW_ALIGN=none\nYANK_ANY_PREVIEW_WRAP=1\nYANK_ANY_PREVIEW_OFFSET=1\nYANK_ANY_BORDER=0\n",
         )
 
     def test_no_preview(self):
@@ -982,7 +982,7 @@ class Align(YankAnyTest):
                 RULE,
                 "P> echo X:-m",
             ],
-            settings="YANK_ANY_PREVIEW_ALIGN=none\nYANK_ANY_PREVIEW_OFFSET=40\n",
+            settings="YANK_ANY_PREVIEW_ALIGN=none\nYANK_ANY_PREVIEW_WRAP=1\nYANK_ANY_PREVIEW_OFFSET=40\n",
         )
 
     def test_no_alignment_wraps_from_the_offset(self):
@@ -999,7 +999,7 @@ class Align(YankAnyTest):
                 "P> ls word11",
             ],
             cols=39,
-            settings="YANK_ANY_PREVIEW_ALIGN=none\nYANK_ANY_PREVIEW_OFFSET=5\n",
+            settings="YANK_ANY_PREVIEW_ALIGN=none\nYANK_ANY_PREVIEW_WRAP=1\nYANK_ANY_PREVIEW_OFFSET=5\n",
         )
 
     def test_no_alignment_offset_from_the_right(self):
@@ -1018,7 +1018,7 @@ class Align(YankAnyTest):
                 "P> ls word11",
             ],
             cols=39,
-            settings="YANK_ANY_PREVIEW_ALIGN=none\nYANK_ANY_PREVIEW_OFFSET=-20\n",
+            settings="YANK_ANY_PREVIEW_ALIGN=none\nYANK_ANY_PREVIEW_WRAP=1\nYANK_ANY_PREVIEW_OFFSET=-20\n",
         )
 
     def test_no_alignment_tall_command_marks_start_at_the_offset(self):
@@ -1036,7 +1036,7 @@ class Align(YankAnyTest):
             ],
             cols=39,
             lines=12,
-            settings="YANK_ANY_PREVIEW_ALIGN=none\nYANK_ANY_PREVIEW_OFFSET=5\n",
+            settings="YANK_ANY_PREVIEW_ALIGN=none\nYANK_ANY_PREVIEW_WRAP=1\nYANK_ANY_PREVIEW_OFFSET=5\n",
         )
 
     def test_word_as_long_as_the_offset(self):
@@ -1210,6 +1210,134 @@ class Align(YankAnyTest):
             cols=49,
             settings="YANK_ANY_PREVIEW_OFFSET=-21\n",
         )
+
+
+class Wrap(YankAnyTest):
+    """YANK_ANY_PREVIEW_WRAP: what does not fit goes on other rows, or is cut."""
+
+    START = commands("echo s1 s2", Display.LONG, "echo t1")
+    rule = "‹" + "─" * 40 + "›"
+
+    def check(self, keys, settings, rows, typed):
+        self.check_screen(self.START + ["ls " + keys], [self.rule] + rows + [self.rule, "P> ls " + typed], cols=40, settings=settings)
+
+    def test_unaligned_and_cut(self):
+        self.check(
+            PREV * 2 + LEFT * 3,
+            "YANK_ANY_PREVIEW_ALIGN=none\nYANK_ANY_PREVIEW_OFFSET=5\n",
+            ["‹    echo s1 s2›", "‹    ›echo word01 word02 word03 word04 wo‹…›", "‹    echo t1›"],
+            "word09",
+        )
+
+    def test_end_of_word_in_the_last_column(self):
+        self.check(
+            PREV * 2 + LEFT * 3,
+            "YANK_ANY_PREVIEW_WRAP=1\n",
+            [
+                "‹                              echo s1 s2›",
+                "‹             ›echo word01 word02 word03 w",
+                "ord04 word05 word06 word07 word08 «word09»",
+                " word10 word11 word12",
+                "‹                                 echo t1›",
+            ],
+            "word09",
+        )
+
+    def test_end_of_last_word_in_the_last_column(self):
+        self.check(
+            PREV * 2,
+            "YANK_ANY_PREVIEW_WRAP=1\n",
+            [
+                "‹                              echo s1 s2›",
+                "‹                                ›echo wor",
+                "d01 word02 word03 word04 word05 word06 w",
+                "ord07 word08 word09 word10 word11 «word12»",
+                "‹                                 echo t1›",
+            ],
+            "word12",
+        )
+
+    def test_end_of_word_in_the_middle(self):
+        self.check(
+            PREV * 2 + LEFT * 3,
+            "YANK_ANY_PREVIEW_WRAP=1\nYANK_ANY_PREVIEW_OFFSET=20\n",
+            [
+                "‹          echo s1 s2›",
+                "‹                                 ›echo wo",
+                "rd01 word02 word03 word04 word05 word06",
+                "word07 word08 «word09» word10 word11 word1",
+                "2",
+                "‹             echo t1›",
+            ],
+            "word09",
+        )
+
+    def test_start_of_word(self):
+        settings = "YANK_ANY_PREVIEW_WRAP=1\nYANK_ANY_PREVIEW_OFFSET=10\nYANK_ANY_PREVIEW_ALIGN=left\n"
+        self.check(
+            PREV * 2 + LEFT * 3,
+            settings,
+            [
+                "‹ echo s1 s2›",
+                "‹                            ›echo word01",
+                "word02 word03 word04 word05 word06 word0",
+                "7 word08 «word09» word10 word11 word12",
+                "‹    echo t1›",
+            ],
+            "word09",
+        )
+        self.check(
+            PREV * 2 + RIGHT * 3,
+            settings,
+            [
+                "‹ echo s1 s2›",
+                "‹                                     ›ech",
+                "o word01 «word02» word03 word04 word05 wor",
+                "d06 word07 word08 word09 word10 word11 w",
+                "ord12",
+                "‹    echo t1›",
+            ],
+            "word02",
+        )
+
+    def test_short_lines_are_as_without(self):
+        self.check_screen(
+            Align.MULTI_LINE + [": " + PREV * 2 + LEFT],
+            [
+                self.rule,
+                "‹             echo s1 s2›",
+                '‹           ›echo «"one»',
+                '‹           ›«  two three"» four',
+                "‹             echo t1›",
+                self.rule,
+                'P> : "one',
+                '  two three"',
+            ],
+            cols=40,
+            settings="YANK_ANY_PREVIEW_WRAP=1\nYANK_ANY_PREVIEW_OFFSET=20\n",
+        )
+
+    def test_tall_command(self):
+        self.check_screen(
+            commands(Display.TALL) + ["ls " + PREV + LEFT * 30],
+            [
+                self.rule,
+                "‹…›",
+                " w019 w020 w021 w022 w023 w024 w025 w026",
+                " w027 w028 w029 «w030» w031 w032 w033 w034",
+                "‹…›",
+                self.rule,
+                "P> ls w030",
+            ],
+            cols=40,
+            lines=12,
+            settings="YANK_ANY_PREVIEW_WRAP=1\nYANK_ANY_PREVIEW_OFFSET=20\n",
+        )
+
+    def test_insertion(self):
+        for name, (steps, expected) in Insertion.CASES.items():
+            with self.subTest(name):
+                self.check_line(Insertion.START + steps, expected, settings="YANK_ANY_PREVIEW_WRAP=1\n")
 
 
 class FullWidth(YankAnyTest):

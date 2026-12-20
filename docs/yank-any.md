@@ -83,8 +83,10 @@ $ ls notes.txt
 
 - Commands are shown as they were typed: original spacing, and real line
   breaks for multi-line commands.
-- Long commands are broken into rows as wide as the terminal.
-  A word that crosses a row break is highlighted on both rows.
+- A line that does not fit is cut and marked with `…`, or with
+  `YANK_ANY_PREVIEW_WRAP=1` broken into rows as wide as the terminal (see
+  "Alignment and wrapping" below). A word that crosses a row break is
+  highlighted on both rows.
 - The whole preview takes at most half the screen. The command in use comes
   first: if it is too tall on its own, it is cut to a window of rows around
   the current word, with a dim `…` row where text is left out.
@@ -103,6 +105,7 @@ set in a running shell as well as in a startup file:
 | `YANK_ANY_PREVIEW_LAZY=0` | Show the preview for a first `M-.` too, even on a command that is probably still on the screen (see below) |
 | `YANK_ANY_PREVIEW_ALIGN=right` | Keep the end of the current word in one column (the default); `left` for its start, `none` for no alignment |
 | `YANK_ANY_PREVIEW_OFFSET=N` | That column, counted from 1 (default 80); negative to count from the right. With `none`, the column every command starts in |
+| `YANK_ANY_PREVIEW_WRAP=1` | Continue on other rows what does not fit, instead of cutting it off |
 
 ### Lazy preview
 
@@ -119,7 +122,7 @@ straight away. A command whose output was long, or that was followed by
 Set `YANK_ANY_PREVIEW_LAZY=0` to have the preview from the first key every
 time.
 
-### Alignment
+### Alignment and wrapping
 
 The current word is kept in one column and the commands move instead, so the
 highlight does not jump sideways when you change command. Two settings say
@@ -147,21 +150,39 @@ right-hand side:
   is at the column, or its last word if it has fewer. So `M-.` and `M->` only
   scroll the preview, and `M-,` and `M-<` slide the commands under the
   highlight.
-- Lines are not wrapped. A multi-line command moves as one block.
+- A multi-line command moves as one block.
 - A word that runs over several lines counts as ending where its first line
   does.
-- Whatever does not fit on either side is cut, and a `…` takes the place of
-  the first or last column of the row to show it. The mark is left out where
-  it would cover the first or last character of the current word, so text can
-  be cut there without one.
 - It costs a lookup per word of every command shown, not only the one in use.
 
 With `YANK_ANY_PREVIEW_ALIGN=none` nothing is moved to follow the word: every
-command starts in the offset column, and long ones are wrapped over several
-rows, as described above, each row starting in that column too. The default
-offset of 80 is meant for aligned words, so set the offset as well, for
-example `YANK_ANY_PREVIEW_OFFSET=1` to start the commands at the left-hand
-side.
+command starts in the offset column. The default offset of 80 is meant for
+aligned words, so set the offset as well, for example
+`YANK_ANY_PREVIEW_OFFSET=1` to start the commands at the left-hand side.
+
+What happens to a line that does not fit is a separate setting,
+`YANK_ANY_PREVIEW_WRAP`:
+
+- **0, the default: cut.** Each line of a command is one row. Whatever does
+  not fit on either side is cut, and a `…` takes the place of the first or
+  last column of the row to show it. The mark is left out where it would cover
+  the first or last character of the current word, so text can be cut there
+  without one.
+- **1: wrap.** The line continues on other rows. An aligned word is still in
+  its column: the text before it that does not fit goes on the rows above, and
+  the text after it on the rows below, which start at the left-hand side. So
+  the highlight keeps its column but not its row, and the preview's height
+  changes with the word. Without alignment, every row starts in the offset
+  column.
+
+With `YANK_ANY_PREVIEW_WRAP=1` and the end of the word in the last of 40
+columns:
+
+```
+             echo word01 word02 word03 w
+ord04 word05 word06 word07 word08 [word09]
+ word10 word11 word12
+```
 
 ## Turning it off
 
@@ -277,6 +298,9 @@ that the commands that were run are still in the history.
 - On bash 4.1 to 4.3, if the line being typed comes to fill the terminal's
   width exactly, bash leaves a copy of it behind on the next press. Bash 4.4
   and later clear it.
+- With wrapping and alignment together, a line with characters that are not
+  ASCII before the word can put the word a few columns off: they are counted
+  as two columns when rows are broken.
 - Tabs and other control characters inside a command are shown as spaces.
 - Each lookup forks once per word of the command, and once per neighbouring
   command shown: about 26 ms for a 61-word command, unnoticeable for ordinary

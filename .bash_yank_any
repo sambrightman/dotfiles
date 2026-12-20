@@ -15,13 +15,15 @@
 #                       until the next key
 #   YANK_ANY_PREVIEW_ALIGN=right|left|none
 #                       keep the end of the word (right, the default) or its
-#                       start (left) in one column: move the commands sideways
-#                       instead, and cut long lines instead of wrapping them.
-#                       With none, nothing is moved and long lines are wrapped
+#                       start (left) in one column, and move the commands
+#                       sideways instead. With none, nothing is moved
 #   YANK_ANY_PREVIEW_OFFSET=N
 #                       that column, counted from 1 (default 80); a negative N
 #                       is counted from the right-hand side, -1 being the last.
 #                       With none, the column that every command starts in
+#   YANK_ANY_PREVIEW_WRAP=1
+#                       continue on other rows what does not fit beside the
+#                       word, instead of cutting it off
 
 # Leave the default keys alone before bash 4.1. READLINE_LINE came with 4.0, but
 # 4.0 does not clear the prompt before a key binding runs, which the preview
@@ -157,19 +159,18 @@ __yank_any_fit() {
 # never wraps them and the number of rows is known. Sets froms, tos and widths:
 # where each row starts and ends in the text, and how wide it is on screen; and
 # pads and tails: what to print before and after that part of the text. These
-# five, width, align and margin are variables of the caller.
+# five, and width, align, margin and wrap, are variables of the caller.
 #
-# If ${align} is negative, long lines are broken into several rows, which
-# start ${margin} columns in. Otherwise each line is one row, and all of them
-# are moved sideways by the same amount, so that offset $2 of the text comes
-# ${align} columns in. What does not fit on either side is cut and marked,
-# unless the mark would cover the first or last character of the part of the
-# text from offset $3 to offset $4, if given.
+# Every line is moved sideways by the same amount: ${margin} columns in if
+# ${align} is negative, and otherwise so that offset $2 of the text comes
+# ${align} columns in. What then does not fit on a row either goes on other
+# rows, if ${wrap} is set, or is cut and marked, unless the mark would cover
+# the first or last character of the part of the text from offset $3 to offset
+# $4, if given.
 __yank_any_rows() {
     local text=$1 nl=$'\n' line pad tail
-    local -i from=0 to line_end w shift=0
+    local -i from=0 to line_end w shift=${margin}
     froms=() tos=() widths=() pads=() tails=()
-    printf -v pad '%*s' "${margin}" ''
     if ((align >= 0)); then
         line=${text:0:$2}
         line=${line##*"${nl}"}
@@ -179,15 +180,20 @@ __yank_any_rows() {
         line=${text:from}
         line=${line%%"${nl}"*}
         line_end=$((from + ${#line}))
-        if ((align < 0)); then
+        pad='' tail=''
+        if ((wrap)); then
+            # Break the line where a row would end if the line were that much
+            # further left or right, however many rows that is. An aligned
+            # line then goes on from the left; any other from the margin.
+            printf -v pad '%*s' $(((shift % width + width) % width)) ''
             while :; do
-                __yank_any_fit $((width - margin))
-                froms+=("${from}") tos+=("${to}") widths+=($((margin + w))) pads+=("${pad}") tails+=('')
+                __yank_any_fit $((width - ${#pad}))
+                froms+=("${from}") tos+=("${to}") widths+=($((${#pad} + w))) pads+=("${pad}") tails+=('')
                 from=${to}
                 ((from < line_end)) || break
+                ((align >= 0)) && pad=''
             done
         else
-            pad='' tail=''
             if ((shift >= 0)); then
                 printf -v pad '%*s' "${shift}" ''
             elif ((from - shift == ${3:--1} || from - shift == ${4:--1} - 1)); then
@@ -226,10 +232,12 @@ __yank_any_show() {
     local -i width=${COLUMNS:-80} border=1 body left rows=0
     local -i align=-1 # how many columns in to put the word, if it is aligned
     local -i margin=0 # how many columns in to start every command, if not
+    local -i wrap=0   # whether what does not fit goes on other rows
     local -i first=0 last line total w i j n hs he step
     local -a previous froms tos widths pads tails take shown=() shown_widths=()
     ((width > 0)) || width=1
     [[ ${YANK_ANY_BORDER:-1} == 0 ]] && border=0
+    [[ ${YANK_ANY_PREVIEW_WRAP:-0} == 0 ]] || wrap=1
 
     # Go back up over the rows shown last time. Their widths are remembered
     # instead of their number in case the terminal was resized and rewrapped.
@@ -264,14 +272,14 @@ __yank_any_show() {
     __yank_any_rows "${texts[current]}" "${anchors[current]}" "${start}" "${end}"
     total=${#froms[@]}
     last=$((total - 1))
-    # The row that the word starts on. Aligned, there is a row for each line
-    # of the command, and the start of the row may be cut off.
-    if ((align >= 0)); then
+    # The row that the word starts on. Without wrapping there is a row for
+    # each line of the command, and the start of the row may be cut off.
+    if ((wrap)); then
+        for ((line = last; froms[line] > start; line--)); do :; done
+    else
         row=${texts[current]:0:start}
         row=${row//[^${nl}]/}
         line=${#row}
-    else
-        for ((line = last; froms[line] > start; line--)); do :; done
     fi
     if ((total > body)); then
         first=$((line - (body - 2) / 2))
@@ -280,6 +288,8 @@ __yank_any_show() {
         last=$((first + body - 3))
     fi
     left=$((body - (last - first + 1) - (first > 0) - (last < total - 1)))
+    printf -v row '%*s' "${margin}" ''
+    local more="${dim}${row}…${plain}" # a row for what is left out above or below
 
     # The neighbours share what is left, the nearest first, three rows each at
     # most.
@@ -318,7 +328,7 @@ __yank_any_show() {
         fi
         __yank_any_rows "${text}" "${anchors[i]}" "${start}" "${end}"
         if ((first > 0)); then
-            shown+=("${dim}${pads[0]}…${plain}")
+            shown+=("${more}")
             shown_widths+=($((margin + 1)))
         fi
         for ((j = first; j <= last; j++)); do
@@ -330,7 +340,7 @@ __yank_any_show() {
             shown_widths+=("${widths[j]}")
         done
         if ((last < total - 1)); then
-            shown+=("${dim}${pads[0]}…${plain}")
+            shown+=("${more}")
             shown_widths+=($((margin + 1)))
         fi
     done
