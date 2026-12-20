@@ -9,8 +9,10 @@
 #   YANK_ANY_CONTEXT=N  show N history entries either side of it (default 2)
 #   YANK_ANY_BORDER=0   no rule above and below the preview
 
-# READLINE_LINE needs bash 4.0: before that, leave the default keys alone.
-((BASH_VERSINFO[0] >= 4)) || return 0
+# Leave the default keys alone before bash 4.1. READLINE_LINE came with 4.0, but
+# 4.0 does not clear the prompt before a key binding runs, which the preview
+# relies on.
+((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 1))) || return 0
 
 declare -i __YANK_ANY_CMD_INDEX=0     # history offset in use (-1 = newest, 0 = none yet)
 declare -i __YANK_ANY_ARG_INDEX=0     # index of the word currently inserted
@@ -48,15 +50,20 @@ __yank_any_nth() {
 # the last one if $2 is empty or too high; start and length locate it in the
 # entry's text, and count is the number of words.
 # Only call this in a command substitution. In a key binding `history -p`
-# deletes the newest entry before expanding, unless `history -s` ran first, and
-# in a command substitution `history -s` adds its entry without deleting one.
+# deletes the newest entry before expanding, unless `history -s` ran first.
+# From bash 4.3 `history -s` in a command substitution adds its entry without
+# deleting one; before that it deletes the newest one too. So a spare entry is
+# added first for it to delete. Reading one from a here-string works where
+# here-strings are files, which is the case in those old versions.
 __yank_any_word() {
     local IFS=' ' nl=$'\n' event text word rest index=$2 texts=''
-    local -i count=0 pos=0 offset current=0
+    local -i count=0 pos=0 offset current=0 added=1
     local -a starts lengths sizes
-    unset HISTCONTROL HISTIGNORE # so that the next line always adds an entry
+    unset HISTCONTROL HISTIGNORE # so that the next lines always add an entry
+    history -r /dev/stdin <<<__yank_any_spare 2>/dev/null
     history -s __yank_any_word
-    event="!-$((1 - $1))" # one further back, to skip the entry just added
+    [[ $(history -p '!-2' 2>/dev/null) == __yank_any_spare ]] && added=2
+    event="!-$((added - $1))" # further back, to skip what was just added
     text=$(history -p "${event}" 2>/dev/null) || return 1
     # Words appear verbatim and in order, with only whitespace between them, so
     # the first match after the previous word is the right one.
@@ -74,7 +81,7 @@ __yank_any_word() {
     for ((offset = $1 - $3; offset <= $1 + $3 && offset < 0; offset++)); do
         rest=${text}
         if ((offset != $1)); then
-            rest=$(history -p "!-$((1 - offset))" 2>/dev/null) || continue
+            rest=$(history -p "!-$((added - offset))" 2>/dev/null) || continue
             ((offset < $1)) && ((current++))
         fi
         sizes+=("${#rest}")
@@ -228,7 +235,7 @@ __yank_any_show() {
 
 __yank_any_insert() { # $1: history offset, $2: wanted word index
     local out text arg index start length count
-    local -i context=0 i pos=0
+    local -i context=0 i pos=0 point=${READLINE_POINT}
     local -a fields texts
     if [[ ${YANK_ANY_PREVIEW:-1} != 0 ]]; then
         context=${YANK_ANY_CONTEXT:-2}
@@ -252,15 +259,25 @@ __yank_any_insert() { # $1: history offset, $2: wanted word index
     __YANK_ANY_ARG_INDEX=${index}
     __YANK_ANY_ARG_COUNT=${count}
 
-    if ((READLINE_POINT != __YANK_ANY_PREV_POINT)); then
-        __YANK_ANY_INSERT_START=${READLINE_POINT}
-        __YANK_ANY_INSERT_END=${READLINE_POINT}
+    # Before bash 5.0 READLINE_POINT counts bytes. Everything here counts
+    # characters, so convert it on the way in and on the way out.
+    if ((BASH_VERSINFO[0] < 5)); then
+        out=$(LC_ALL=C && printf '%s' "${READLINE_LINE:0:READLINE_POINT}")
+        point=${#out}
+    fi
+    if ((point != __YANK_ANY_PREV_POINT)); then
+        __YANK_ANY_INSERT_START=${point}
+        __YANK_ANY_INSERT_END=${point}
     fi
 
     READLINE_LINE="${READLINE_LINE:0:__YANK_ANY_INSERT_START}${arg}${READLINE_LINE:__YANK_ANY_INSERT_END}"
     __YANK_ANY_INSERT_END=$((__YANK_ANY_INSERT_START + ${#arg}))
+    __YANK_ANY_PREV_POINT=${__YANK_ANY_INSERT_END}
     READLINE_POINT=${__YANK_ANY_INSERT_END}
-    __YANK_ANY_PREV_POINT=${READLINE_POINT}
+    if ((BASH_VERSINFO[0] < 5)); then
+        out=${READLINE_LINE:0:READLINE_POINT}
+        READLINE_POINT=$(LC_ALL=C && echo "${#out}")
+    fi
 }
 
 __yank_any_command_cycle_prev() {

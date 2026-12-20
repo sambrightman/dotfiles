@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Run the yank-any tests against several versions of bash, each in a container
-# made from the official bash image.
+# Run the yank-any tests against several versions of bash at once, each in a
+# container made from the official bash image.
 #
 #   tests/yank_any_versions.sh [version...]
 #
@@ -14,18 +14,30 @@ versions=("$@")
 runtime=${CONTAINER_RUNTIME:-$(command -v container || command -v docker || command -v podman)}
 [[ -n ${runtime} ]] || { echo "no container runtime found" >&2; exit 1; }
 
-share=$(mktemp -d)
-trap 'rm -rf "${share}"' EXIT
-mkdir "${share}/tests"
-cp "${repo}/.bash_yank_any" "${repo}/.bash_profile" "${share}/"
-cp "${repo}/tests/yank_any_test.py" "${share}/tests/"
+work=$(mktemp -d)
+mkdir -p "${work}/share/tests"
+cp "${repo}/.bash_yank_any" "${repo}/.bash_profile" "${work}/share/"
+cp "${repo}/tests/yank_any_test.py" "${work}/share/tests/"
+
+for version in "${versions[@]}"; do
+    "${runtime}" run --rm --cpus 1 --memory 512M --volume "${work}/share:/repo" "bash:${version}" sh -c '
+        apk add --quiet --no-cache python3 >/dev/null &&
+        YANK_ANY_BASH=/usr/local/bin/bash python3 -B /repo/tests/yank_any_test.py
+    ' >"${work}/${version}.log" 2>&1 &
+done
+wait
 
 failed=0
 for version in "${versions[@]}"; do
-    echo "== bash ${version}"
-    "${runtime}" run --rm --volume "${share}:/repo" "bash:${version}" sh -c '
-        apk add --quiet --no-cache python3 >/dev/null &&
-        YANK_ANY_BASH=/usr/local/bin/bash python3 -B /repo/tests/yank_any_test.py
-    ' || failed=1
+    # unittest ends with "OK" or "FAILED (...)"; the test file adds a line
+    # after it, and anything else means the tests did not run at all.
+    result=$(grep -E '^(OK|FAILED)' "${work}/${version}.log" | tail -n 1)
+    [[ ${result} == OK* ]] || failed=1
+    printf 'bash %-4s %s\n' "${version}" "${result:-did not run}"
 done
+if ((failed)); then
+    echo "logs: ${work}"
+else
+    rm -rf "${work}"
+fi
 exit "${failed}"

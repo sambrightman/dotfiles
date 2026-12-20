@@ -109,9 +109,10 @@ While it is on, `end-of-history` and `beginning-of-history` have no key.
 
 ## Requirements
 
-- Bash 4.0 or later for `READLINE_LINE` and `READLINE_POINT`. On an older bash
-  the file does nothing and the default keys stay as they are (tested on 3.2).
-- Developed and tested on bash 5.3. Versions 4.0 to 5.2 are untested.
+- Bash 4.1 or later. On an older bash the file does nothing and the default
+  keys stay as they are.
+- Tested on every release from 4.1 to 5.3, and on 3.2 and 4.0 for doing
+  nothing, with `tests/yank_any_versions.sh`.
 - Emacs editing mode.
 - A single-row prompt and a terminal that understands the usual ANSI escape
   sequences (cursor up, clear to end of screen, reverse video).
@@ -141,11 +142,17 @@ Some of the code is there because of things that are easy to get wrong:
   expanding. In a `bind -x` function that entry is your last real command, so
   each call would both lose an entry and look one command too far back. The
   lookups therefore run in a command substitution, where the damage cannot
-  reach the real shell. There, `history -s` adds an entry without deleting
-  one, and after it `history -p` stops deleting. So `__yank_any_word` adds a
-  throwaway entry and reads `!-(N+1)`. `HISTCONTROL` and `HISTIGNORE` are unset
-  in that subshell so the throwaway entry is always added. This is observed
-  behaviour of bash 5.3, not documented behaviour.
+  reach the real shell. There, after `history -s` has added an entry,
+  `history -p` stops deleting. From bash 4.3 that `history -s` deletes nothing
+  itself; before 4.3 it deletes the newest entry too. So `__yank_any_word`
+  first reads a spare entry from a here-string for it to delete, then checks
+  whether the spare is still there to know how many entries to skip.
+  `HISTCONTROL` and `HISTIGNORE` are unset in that subshell so the entries are
+  always added. All of this is observed behaviour, tested on each version, not
+  documented behaviour.
+- **`READLINE_POINT` counts bytes before bash 5.0** and characters from 5.0.
+  The code works in characters and converts on the way in and out on old
+  versions.
 - **Word 36 is special.** Readline stores the designator `$` (last word) as its
   character code, 36, so `!:36` returns the last word instead of word 36.
   `__yank_any_nth` gets word 36 from the range `35-37` instead.
@@ -175,7 +182,12 @@ It needs only Python 3 and takes about a minute:
 ```
 python3 tests/yank_any_test.py
 YANK_ANY_BASH=/path/to/other/bash python3 tests/yank_any_test.py
+tests/yank_any_versions.sh        # every bash from 3.2 to 5.3, in containers
 ```
+
+The last one runs the versions in parallel, each in a container made from the
+official `bash` image, using Apple's `container`, Docker or Podman. It takes
+about a minute and a half once the images are downloaded.
 
 One group of tests runs with the history settings and shell options that
 `.bash_profile` really sets, which it reads from that file, and with a prompt

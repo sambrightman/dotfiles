@@ -265,7 +265,7 @@ class YankAnyTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        if (BASH_VERSION >= (4, 0)) != cls.supported:
+        if (BASH_VERSION >= (4, 1)) != cls.supported:
             raise unittest.SkipTest(f"not for bash {BASH_VERSION[0]}.{BASH_VERSION[1]}")
 
     def check_line(self, steps, expected, **options):
@@ -801,7 +801,7 @@ class Isolation(YankAnyTest):
 
 
 class UnsupportedBash(YankAnyTest):
-    """Before bash 4.0 the file must leave the default keys alone."""
+    """Before bash 4.1 the file must leave the default keys alone."""
 
     supported = False
 
