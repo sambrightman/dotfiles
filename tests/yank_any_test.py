@@ -41,8 +41,12 @@ BASH_VERSION = tuple(
 )
 PROMPT = "P> "
 PROFILE_PROMPT = "]$ "  # how the prompt ends when run(profile=True)
-PLAIN = "YANK_ANY_CONTEXT=0\nYANK_ANY_BORDER=0\n"  # the command in use and nothing else
-RULE = "‹" + "─" * 79 + "›"  # the border at 80 columns
+# The command in use, wrapped, alone, and from the first key on.
+PLAIN = (
+    "YANK_ANY_CONTEXT=0\nYANK_ANY_BORDER=0\nYANK_ANY_PREVIEW_ALIGN=none\nYANK_ANY_PREVIEW_OFFSET=1\n"
+    "YANK_ANY_PREVIEW_LAZY=0\n"
+)
+RULE = "‹" + "─" * 80 + "›"  # the border at 80 columns
 
 
 def profile_settings():
@@ -170,7 +174,7 @@ class Screen:
         return result
 
 
-def run(steps, cols=80, lines=24, histcontrol="ignoreboth", histignore="", profile=False, settings=""):
+def run(steps, cols=80, lines=24, histcontrol="ignoreboth", histignore="", profile=False, settings="", saved=()):
     """Type the steps into a fresh bash; return (screen rows, history listing).
 
     A string ending in Enter or Ctrl-C is waited for until the next prompt.
@@ -179,11 +183,14 @@ def run(steps, cols=80, lines=24, histcontrol="ignoreboth", histignore="", profi
 
     With profile=True the shell has the settings from .bash_profile, another
     hook in PROMPT_COMMAND, and a prompt that runs commands, like the real one.
-    settings is shell code that sets the YANK_ANY_* variables.
+    settings is shell code that sets the YANK_ANY_* variables. saved is the
+    commands that are in the history file when the shell starts.
     """
     prompt = PROFILE_PROMPT if profile else PROMPT
     with tempfile.TemporaryDirectory() as tmp:
         rcfile = os.path.join(tmp, "rc")
+        with open(os.path.join(tmp, "history"), "w") as handle:
+            handle.write("".join(line + "\n" for line in saved))
         with open(rcfile, "w") as handle:
             if profile:
                 handle.write(
@@ -252,6 +259,11 @@ def run(steps, cols=80, lines=24, histcontrol="ignoreboth", histignore="", profi
     screen = Screen(cols, lines)
     screen.feed(output[:snapshot])
     return screen.text(), history
+
+
+def wrapped(text, cols):
+    """The rows a terminal that wide breaks the text into."""
+    return [text[start : start + cols].rstrip() for start in range(0, len(text), cols)]
 
 
 def commands(*lines):
@@ -327,9 +339,37 @@ class Insertion(YankAnyTest):
         "position is kept and clamped": (["echo X:" + PREV + LEFT * 2 + PREV], "echo X:b2"),
         "position is kept": (["echo X:" + PREV + LEFT * 2 + PREV * 2], "echo X:a2"),
         # several insertions in one line
-        "after typing, M-. goes further back": (
-            ["echo X:" + PREV, " mid ", PREV],
-            "echo X:c4 mid b2",
+        "after typing, M-. stays on the command": (
+            ["echo X:" + PREV * 2, " mid ", PREV],
+            "echo X:b2 mid b2",
+        ),
+        "after typing, the second M-. goes further back": (
+            ["echo X:" + PREV * 2, " mid ", PREV * 2],
+            "echo X:b2 mid a3",
+        ),
+        "after typing, M-. keeps the chosen position": (
+            ["echo X:" + PREV * 3 + LEFT, " ", PREV],
+            "echo X:a2 a2",
+        ),
+        "after typing, M-> stays on the command": (
+            ["echo X:" + PREV * 2, " ", NEXT],
+            "echo X:b2 b2",
+        ),
+        "after typing, the second M-> goes forward": (
+            ["echo X:" + PREV * 2, " ", NEXT * 2],
+            "echo X:b2 c4",
+        ),
+        "after typing, M-> on the newest command gives it again": (
+            ["echo X:" + PREV, " ", NEXT],
+            "echo X:c4 c4",
+        ),
+        "after moving the cursor, M-. stays on the command": (
+            ["echo X: tail" + "\x02" * 5 + PREV * 2 + "\x05 " + PREV],
+            "echo X:b2 tail b2",
+        ),
+        "after typing non-ASCII, M-. stays on the command": (
+            ["echo X:" + PREV * 2, " ñé ", PREV],
+            "echo X:b2 ñé b2",
         ),
         "after typing, M-, stays on the command": (
             ["echo X:" + PREV * 2, " ", LEFT],
@@ -476,26 +516,26 @@ class Display(YankAnyTest):
         self.check_screen(
             commands(self.LONG) + ["ls " + PREV],
             [
-                "d12",
+                wrapped(self.LONG[5:], 39)[-1],
                 "echo word01 word02 word03 word04 word05",
                 " word06 word07 word08 word09 word10 wor",
                 "d11 «word12»",
                 "P> ls word12",
             ],
-            cols=40,
+            cols=39,
         )
 
     def test_word_on_a_later_row(self):
         self.check_screen(
             commands(self.LONG) + ["ls " + PREV + LEFT * 6],
             [
-                "d12",
+                wrapped(self.LONG[5:], 39)[-1],
                 "echo word01 word02 word03 word04 word05",
                 " «word06» word07 word08 word09 word10 wor",
                 "d11 word12",
                 "P> ls word06",
             ],
-            cols=40,
+            cols=39,
         )
 
     def test_word_across_two_rows(self):
@@ -507,14 +547,14 @@ class Display(YankAnyTest):
                 "«d11» word12",
                 "P> ls word11",
             ],
-            cols=40,
+            cols=39,
         )
 
     def test_long_replaced_by_short(self):
         self.check_screen(
             commands("echo s1 s2", self.LONG) + ["ls " + PREV * 2],
-            ["d12", "echo s1 «s2»", "P> ls s2"],
-            cols=40,
+            [wrapped(self.LONG[5:], 39)[-1], "echo s1 «s2»", "P> ls s2"],
+            cols=39,
         )
 
     def test_short_replaced_by_long(self):
@@ -527,43 +567,43 @@ class Display(YankAnyTest):
                 "d11 «word12»",
                 "P> ls word12",
             ],
-            cols=40,
+            cols=39,
         )
 
-    def test_line_exactly_as_wide_as_a_row(self):
-        exact = "echo " + "x" * 34  # 39 characters: one full row at 40 columns
+    def test_line_exactly_as_wide_as_the_terminal(self):
+        exact = "echo " + "x" * 34  # 39 characters: every column of the terminal
         self.check_screen(
-            commands(exact, "echo s1") + [": " + PREV * 2 + PREV],
-            ["s1", "echo «" + "x" * 34 + "»", "P> : " + "x" * 34],
-            cols=40,
+            commands(exact, "echo s1") + [": " + LEFT + PREV + PREV],
+            ["s1", "«echo» " + "x" * 34, "P> : echo"],
+            cols=39,
         )
 
     def test_multi_line_command(self):
         self.check_screen(
             commands('echo "first line\nsecond  line" tail') + ["ls " + LEFT],
             ['echo «"first line»', '«second  line"» tail', 'P> ls "first line', 'second  line"'],
-            cols=40,
+            cols=39,
         )
 
     def test_non_ascii_counts_as_two_columns(self):
         self.check_screen(
             commands("echo " + "é" * 30 + " ñandú") + ["ls " + LEFT],
             ["echo «" + "é" * 17 + "»", "«" + "é" * 13 + "» ñandú", "P> ls " + "é" * 30],
-            cols=40,
+            cols=39,
         )
 
     def test_taller_than_half_the_screen_end(self):
         self.check_screen(
             commands(self.TALL) + ["ls " + PREV],
             [
-                "w057 w058 w059 w060",
+                wrapped(self.TALL[5:], 39)[-1],
                 "‹…›",
                 "w039 w040 w041 w042 w043 w044 w045 w046",
                 " w047 w048 w049 w050 w051 w052 w053 w05",
                 "4 w055 w056 w057 w058 w059 «w060»",
                 "P> ls w060",
             ],
-            cols=40,
+            cols=39,
             lines=10,
         )
 
@@ -571,14 +611,14 @@ class Display(YankAnyTest):
         self.check_screen(
             commands(self.TALL) + ["ls " + RIGHT * 3],
             [
-                "w057 w058 w059 w060",
+                wrapped(self.TALL[5:], 39)[-1],
                 "echo w001 «w002» w003 w004 w005 w006 w007",
                 " w008 w009 w010 w011 w012 w013 w014 w01",
                 "5 w016 w017 w018 w019 w020 w021 w022 w0",
                 "‹…›",
                 "P> ls w002",
             ],
-            cols=40,
+            cols=39,
             lines=10,
         )
 
@@ -586,7 +626,7 @@ class Display(YankAnyTest):
         self.check_screen(
             commands(self.TALL) + ["ls " + PREV + LEFT * 24],
             [
-                "w057 w058 w059 w060",
+                wrapped(self.TALL[5:], 39)[-1],
                 "‹…›",
                 "23 w024 w025 w026 w027 w028 w029 w030 w",
                 "031 w032 w033 w034 w035 «w036» w037 w038",
@@ -594,15 +634,15 @@ class Display(YankAnyTest):
                 "‹…›",
                 "P> ls w036",
             ],
-            cols=40,
+            cols=39,
             lines=10,
         )
 
     def test_tall_replaced_by_short(self):
         self.check_screen(
             commands("echo s1", self.TALL) + ["ls " + PREV * 2 + PREV],
-            ["w057 w058 w059 w060", "echo «s1»", "P> ls s1"],
-            cols=40,
+            [wrapped(self.TALL[5:], 39)[-1], "echo «s1»", "P> ls s1"],
+            cols=39,
             lines=10,
         )
 
@@ -610,18 +650,11 @@ class Display(YankAnyTest):
         filler = [f"echo line{number}" for number in range(8)]
         self.check_screen(
             commands(*filler, self.LONG) + ["ls " + PREV + LEFT + PREV],
-            [
-                "line7",
-                "P> echo word01 word02 word03 word04 word",
-                "05 word06 word07 word08 word09 word10 wo",
-                "rd11 word12",
-                "word01 word02 word03 word04 word05 word0",
-                "6 word07 word08 word09 word10 word11 wor",
-                "d12",
-                "echo «line7»",
-                "P> ls line7",
-            ],
-            cols=40,
+            ["line7"]
+            + wrapped("P> " + self.LONG, 39)
+            + wrapped(self.LONG[5:], 39)
+            + ["echo «line7»", "P> ls line7"],
+            cols=39,
             lines=10,
         )
 
@@ -634,19 +667,21 @@ class Display(YankAnyTest):
                 "«d11» word12",
                 "P> ls word11",
             ],
-            cols=40,
+            cols=39,
         )
 
     def test_terminal_made_wider_between_presses(self):
         self.check_screen(
             commands(self.LONG, "echo s1 s2") + ["ls " + PREV * 2, Resize(60), NEXT],
             ["s1 s2", "echo s1 «s2»", "P> ls s2"],
-            cols=40,
+            cols=39,
         )
 
 
 class Preview(YankAnyTest):
     """The border, the neighbouring commands, and the settings for them."""
+
+    settings = "YANK_ANY_PREVIEW_ALIGN=none\nYANK_ANY_PREVIEW_OFFSET=1\nYANK_ANY_PREVIEW_LAZY=0\n"
 
     def test_default(self):
         self.check_screen(
@@ -684,21 +719,21 @@ class Preview(YankAnyTest):
         self.check_screen(
             commands("echo z", *HISTORY, "echo d1") + ["echo X:" + PREV * 3],
             ["d1", RULE, "‹echo a1 a2 a3›", "echo b1 «b2»", '‹echo "c 1" c2 c3 c4›', RULE, "P> echo X:b2"],
-            settings="YANK_ANY_CONTEXT=1\n",
+            settings="YANK_ANY_PREVIEW_ALIGN=none\nYANK_ANY_PREVIEW_OFFSET=1\nYANK_ANY_CONTEXT=1\n",
         )
 
     def test_no_context(self):
         self.check_screen(
             commands(*HISTORY) + ["echo X:" + PREV * 2],
             ["c 1 c2 c3 c4", RULE, "echo b1 «b2»", RULE, "P> echo X:b2"],
-            settings="YANK_ANY_CONTEXT=0\n",
+            settings="YANK_ANY_PREVIEW_ALIGN=none\nYANK_ANY_PREVIEW_OFFSET=1\nYANK_ANY_CONTEXT=0\n",
         )
 
     def test_no_border(self):
         self.check_screen(
             commands(*HISTORY) + ["echo X:" + PREV * 2],
             ["c 1 c2 c3 c4", "‹echo a1 a2 a3›", "echo b1 «b2»", '‹echo "c 1" c2 c3 c4›', "P> echo X:b2"],
-            settings="YANK_ANY_BORDER=0\n",
+            settings="YANK_ANY_PREVIEW_ALIGN=none\nYANK_ANY_PREVIEW_OFFSET=1\nYANK_ANY_BORDER=0\n",
         )
 
     def test_no_preview(self):
@@ -727,7 +762,7 @@ class Preview(YankAnyTest):
                 "‹" + "─" * 39 + "›",
                 "P> : mid",
             ],
-            cols=40,
+            cols=39,
         )
 
     def test_short_screen(self):
@@ -754,8 +789,527 @@ class Preview(YankAnyTest):
                 "‹" + "─" * 39 + "›",
                 "P> ls w060",
             ],
-            cols=40,
+            cols=39,
             lines=12,
+        )
+
+
+class Align(YankAnyTest):
+    """YANK_ANY_PREVIEW_ALIGN: the word stays at one column and the commands move.
+
+    Most of these put the start of the word there, which is easier to read in
+    a test; the default is its end.
+    """
+
+    settings = "YANK_ANY_PREVIEW_OFFSET=21\nYANK_ANY_PREVIEW_ALIGN=left\n"
+    START = commands(
+        "echo cp -r src/app build/out",
+        "echo tar czf backup.tgz notes.txt photos",
+        "echo git commit -m fixup",
+        "echo ls",
+    )
+    MULTI_LINE = commands("echo s1 s2", 'echo "one\n  two three" four', "echo t1")
+
+    def test_last_word(self):
+        self.check_screen(
+            self.START + ["echo X:" + PREV * 2],
+            [
+                RULE,
+                "‹ echo cp -r src/app build/out›",
+                "‹…ckup.tgz notes.txt photos›",
+                "‹ ›echo git commit -m «fixup»",
+                "‹               echo ls›",
+                RULE,
+                "P> echo X:fixup",
+            ],
+        )
+
+    def test_word_in_the_middle(self):
+        self.check_screen(
+            self.START + ["echo X:" + PREV * 2 + LEFT * 2],
+            [
+                RULE,
+                "‹            echo cp -r src/app build/out›",
+                "‹           echo tar czf backup.tgz notes.txt photos›",
+                "‹           ›echo git «commit» -m fixup",
+                "‹               echo ls›",
+                RULE,
+                "P> echo X:commit",
+            ],
+        )
+
+    def test_first_word(self):
+        self.check_screen(
+            self.START + ["echo X:" + PREV * 3 + RIGHT],
+            [
+                RULE,
+                "‹                    echo cp -r src/app build/out›",
+                "‹                    ›«echo» tar czf backup.tgz notes.txt photos",
+                "‹                    echo git commit -m fixup›",
+                "‹                    echo ls›",
+                RULE,
+                "P> echo X:echo",
+            ],
+        )
+
+    def test_changing_command_moves_nothing_sideways(self):
+        before, _ = run(self.START + ["echo X:" + PREV * 3 + LEFT], settings=self.settings)
+        after, _ = run(self.START + ["echo X:" + PREV * 3 + LEFT + NEXT], settings=self.settings)
+        plain = str.maketrans("", "", "‹›«»")
+        self.assertEqual(before[-5], "‹…›tar czf backup.tgz «notes.txt» photos")
+        self.assertEqual(after[-4], "‹ ›echo git commit -m «fixup»")
+        self.assertEqual(
+            [row.translate(plain) for row in before[-6:-2]],
+            [row.translate(plain) for row in after[-6:-2]],
+        )
+
+    def test_multi_line_command_moves_as_one(self):
+        self.check_screen(
+            self.MULTI_LINE + [": " + PREV * 2],
+            [
+                RULE,
+                "‹            echo s1 s2›",
+                '‹       ›echo "one',
+                '‹       ›  two three" «four»',
+                "‹               echo t1›",
+                RULE,
+                "P> : four",
+            ],
+        )
+
+    def test_multi_line_command_word_on_the_first_line(self):
+        self.check_screen(
+            self.MULTI_LINE + [": " + PREV * 2 + LEFT * 2],
+            [
+                RULE,
+                "‹                    echo s1 s2›",
+                '‹                    ›«echo» "one',
+                '‹                    ›  two three" four',
+                "‹                    echo t1›",
+                RULE,
+                "P> : echo",
+            ],
+        )
+
+    def test_long_line_is_cut_not_wrapped(self):
+        self.check_screen(
+            commands("echo s1 s2", Display.LONG, "echo t1") + [": " + PREV * 2 + LEFT * 3],
+            [
+                "‹" + "─" * 39 + "›",
+                "‹    echo s1 s2›",
+                "‹…›d07 word08 «word09» word10 word11 word12",
+                "‹       echo t1›",
+                "‹" + "─" * 39 + "›",
+                "P> : word09",
+            ],
+            cols=39,
+            settings="YANK_ANY_PREVIEW_OFFSET=13\nYANK_ANY_PREVIEW_ALIGN=left\n",
+        )
+
+    def test_without_context(self):
+        self.check_screen(
+            self.START + ["echo X:" + PREV * 2 + LEFT],
+            [RULE, "‹    ›echo git commit «-m» fixup", RULE, "P> echo X:-m"],
+            settings="YANK_ANY_PREVIEW_OFFSET=21\nYANK_ANY_PREVIEW_ALIGN=left\nYANK_ANY_CONTEXT=0\n",
+        )
+
+    # Columns at and beyond the edges, and the marks for what is cut. These
+    # show the command in use alone, on a terminal 39 columns wide.
+
+    def check_alone(self, keys, settings, expected):
+        self.check_screen(
+            self.START + ["echo X:" + keys],
+            ["P> echo ls", "ls", expected, "P> echo X:" + {PREV * 2 + LEFT: "-m", PREV * 2: "fixup"}.get(keys, "backup.tgz")],
+            cols=39,
+            settings="YANK_ANY_CONTEXT=0\nYANK_ANY_BORDER=0\n" + settings,
+        )
+
+    def test_end_of_word_in_the_last_column(self):
+        row = "‹" + " " * 21 + "›echo git commit «-m»"
+        for offset in ("-1", "39", "500"):
+            with self.subTest(offset=offset):
+                # " fixup" is cut, but a mark would cover the end of the word.
+                self.check_alone(PREV * 2 + LEFT, f"YANK_ANY_PREVIEW_OFFSET={offset}\n", row)
+
+    def test_end_of_word_in_the_last_column_but_one(self):
+        self.check_alone(
+            PREV * 2 + LEFT,
+            "YANK_ANY_PREVIEW_OFFSET=-2\n",
+            "‹" + " " * 20 + "›echo git commit «-m»‹…›",
+        )
+
+    def test_end_of_last_word_in_the_last_column(self):
+        self.check_alone(PREV * 2, "YANK_ANY_PREVIEW_OFFSET=-1\n", "‹" + " " * 15 + "›echo git commit -m «fixup»")
+
+    def test_start_of_word_in_the_first_column(self):
+        for offset in ("1", "0", "-39", "-500"):
+            with self.subTest(offset=offset):
+                # "echo git commit " is cut, but a mark would cover the word.
+                self.check_alone(
+                    PREV * 2 + LEFT,
+                    f"YANK_ANY_PREVIEW_OFFSET={offset}\nYANK_ANY_PREVIEW_ALIGN=left\n",
+                    "«-m» fixup",
+                )
+
+    def test_start_of_word_in_the_second_column(self):
+        self.check_alone(
+            PREV * 2 + LEFT,
+            "YANK_ANY_PREVIEW_OFFSET=2\nYANK_ANY_PREVIEW_ALIGN=left\n",
+            "‹…›«-m» fixup",
+        )
+
+    def test_start_of_word_in_the_last_column(self):
+        self.check_alone(
+            PREV * 2 + LEFT,
+            "YANK_ANY_PREVIEW_OFFSET=500\nYANK_ANY_PREVIEW_ALIGN=left\n",
+            "‹" + " " * 22 + "›echo git commit «-»",
+        )
+
+    def test_end_of_word_in_the_first_column(self):
+        self.check_alone(PREV * 2 + LEFT, "YANK_ANY_PREVIEW_OFFSET=1\n", "«m» fixup")
+
+    # Without alignment the offset is where every command starts.
+
+    def test_no_alignment_starts_at_the_offset(self):
+        self.check_screen(
+            self.START + ["echo X:" + PREV * 2 + LEFT],
+            [
+                RULE,
+                "‹" + " " * 39 + "echo cp -r src/app build/out›",
+                "‹" + " " * 39 + "echo tar czf backup.tgz notes.txt photos›",
+                "‹" + " " * 39 + "›echo git commit «-m» fixup",
+                "‹" + " " * 39 + "echo ls›",
+                RULE,
+                "P> echo X:-m",
+            ],
+            settings="YANK_ANY_PREVIEW_ALIGN=none\nYANK_ANY_PREVIEW_OFFSET=40\n",
+        )
+
+    def test_no_alignment_wraps_from_the_offset(self):
+        rule = "‹" + "─" * 39 + "›"
+        self.check_screen(
+            commands("echo s1", Display.LONG) + ["ls " + PREV + LEFT],
+            [
+                rule,
+                "‹    echo s1›",
+                "‹    ›echo word01 word02 word03 word04 wo",
+                "‹    ›rd05 word06 word07 word08 word09 wo",
+                "‹    ›rd10 «word11» word12",
+                rule,
+                "P> ls word11",
+            ],
+            cols=39,
+            settings="YANK_ANY_PREVIEW_ALIGN=none\nYANK_ANY_PREVIEW_OFFSET=5\n",
+        )
+
+    def test_no_alignment_offset_from_the_right(self):
+        rule = "‹" + "─" * 39 + "›"
+        self.check_screen(
+            commands("echo s1", Display.LONG) + ["ls " + PREV + LEFT],
+            [
+                rule,
+                "‹                   echo s1›",
+                "‹                   ›echo word01 word02 w",
+                "‹                   ›ord03 word04 word05",
+                "‹                   ›word06 word07 word08",
+                "‹                   › word09 word10 «word1»",
+                "‹                   ›«1» word12",
+                rule,
+                "P> ls word11",
+            ],
+            cols=39,
+            settings="YANK_ANY_PREVIEW_ALIGN=none\nYANK_ANY_PREVIEW_OFFSET=-20\n",
+        )
+
+    def test_no_alignment_tall_command_marks_start_at_the_offset(self):
+        rule = "‹" + "─" * 39 + "›"
+        self.check_screen(
+            commands(Display.TALL) + ["ls " + PREV + LEFT * 30],
+            [
+                rule,
+                "‹    …›",
+                "‹    ›w021 w022 w023 w024 w025 w026 w027",
+                "‹    ›w028 w029 «w030» w031 w032 w033 w034",
+                "‹    …›",
+                rule,
+                "P> ls w030",
+            ],
+            cols=39,
+            lines=12,
+            settings="YANK_ANY_PREVIEW_ALIGN=none\nYANK_ANY_PREVIEW_OFFSET=5\n",
+        )
+
+    def test_word_as_long_as_the_offset(self):
+        self.check_alone(PREV * 3 + LEFT * 2, "YANK_ANY_PREVIEW_OFFSET=10\n", "«backup.tgz» notes.txt photos")
+
+    def test_non_ascii(self):
+        self.check_screen(
+            commands("echo ééé ñandú z", "echo a b c") + ["echo X:" + PREV + LEFT],
+            [RULE, "‹           echo ééé ñandú z›", "‹             ›echo a «b» c", RULE, "P> echo X:b"],
+        )
+
+    def test_insertion(self):
+        for name, (steps, expected) in Insertion.CASES.items():
+            with self.subTest(name):
+                self.check_line(Insertion.START + steps, expected)
+
+    # The default: the end of the word in column 80, here of 100.
+
+    def test_default_last_word(self):
+        rule = "‹" + "─" * 100 + "›"
+        self.check_screen(
+            self.START + ["echo X:" + PREV * 2],
+            [
+                rule,
+                "‹" + " " * 52 + "echo cp -r src/app build/out›",
+                "‹" + " " * 40 + "echo tar czf backup.tgz notes.txt photos›",
+                "‹" + " " * 56 + "›echo git commit -m «fixup»",
+                "‹" + " " * 73 + "echo ls›",
+                rule,
+                "P> echo X:fixup",
+            ],
+            cols=100,
+            settings="",
+        )
+
+    def test_default_word_in_the_middle(self):
+        rule = "‹" + "─" * 100 + "›"
+        self.check_screen(
+            self.START + ["echo X:" + PREV * 2 + LEFT * 2],
+            [
+                rule,
+                "‹" + " " * 70 + "echo cp -r src/app build/out›",
+                "‹" + " " * 68 + "echo tar czf backup.tgz notes.t…›",
+                "‹" + " " * 65 + "›echo git «commit» -m fixup",
+                "‹" + " " * 73 + "echo ls›",
+                rule,
+                "P> echo X:commit",
+            ],
+            cols=100,
+            settings="",
+        )
+
+    def test_default_on_a_narrower_terminal_is_its_last_column(self):
+        self.check_screen(
+            self.START + ["echo X:" + PREV * 2 + LEFT],
+            ["‹" + "─" * 60 + "›", "‹" + " " * 42 + "›echo git commit «-m»", "‹" + "─" * 60 + "›", "P> echo X:-m"],
+            cols=60,
+            settings="YANK_ANY_CONTEXT=0\n",
+        )
+
+    # A small offset cuts what is before the word.
+
+    def test_end_of_word_near_the_left(self):
+        self.check_screen(
+            self.START + ["echo X:" + PREV * 2],
+            [RULE, "‹…build/out›", "‹…xt photos›", "‹…› -m «fixup»", "‹   echo ls›", RULE, "P> echo X:fixup"],
+            settings="YANK_ANY_PREVIEW_OFFSET=10\n",
+        )
+
+    def test_end_of_word_near_the_left_word_in_the_middle(self):
+        self.check_screen(
+            self.START + ["echo X:" + PREV * 2 + LEFT * 2],
+            [
+                RULE,
+                "‹echo cp -r src/app build/out›",
+                "‹…o tar czf backup.tgz notes.txt photos›",
+                "‹…›it «commit» -m fixup",
+                "‹   echo ls›",
+                RULE,
+                "P> echo X:commit",
+            ],
+            settings="YANK_ANY_PREVIEW_OFFSET=10\n",
+        )
+
+    # A negative column is counted from the right.
+
+    def test_start_of_word_from_the_right(self):
+        rule = "‹" + "─" * 49 + "›"
+        self.check_screen(
+            self.MULTI_LINE + [": " + PREV * 2 + LEFT],
+            [
+                rule,
+                "‹              echo s1 s2›",
+                '‹              ›echo «"one»',
+                '‹              ›«  two three"» four',
+                "‹              echo t1›",
+                rule,
+                'P> : "one',
+                '  two three"',
+            ],
+            cols=49,
+            settings="YANK_ANY_PREVIEW_OFFSET=-30\nYANK_ANY_PREVIEW_ALIGN=left\n",
+        )
+
+    def test_from_the_right_last_word(self):
+        rule = "‹" + "─" * 49 + "›"
+        self.check_screen(
+            self.START + ["echo X:" + PREV * 2],
+            [
+                rule,
+                "‹                    echo cp -r src/app build/out›",
+                "‹        echo tar czf backup.tgz notes.txt photos›",
+                "‹                        ›echo git commit -m «fixup»",
+                "‹                                         echo ls›",
+                rule,
+                "P> echo X:fixup",
+            ],
+            cols=49,
+            settings="YANK_ANY_PREVIEW_OFFSET=-2\n",
+        )
+
+    def test_from_the_right_leaves_room_for_the_mark(self):
+        rule = "‹" + "─" * 49 + "›"
+        self.check_screen(
+            self.START + ["echo X:" + PREV * 2 + LEFT * 2],
+            [
+                rule,
+                "‹                                      echo cp -r…›",
+                "‹                                    echo tar czf…›",
+                "‹                                 ›echo git «commit»‹…›",
+                "‹                                         echo ls›",
+                rule,
+                "P> echo X:commit",
+            ],
+            cols=49,
+            settings="YANK_ANY_PREVIEW_OFFSET=-2\n",
+        )
+
+    def test_from_the_right_word_in_the_middle(self):
+        rule = "‹" + "─" * 49 + "›"
+        self.check_screen(
+            self.START + ["echo X:" + PREV * 2 + LEFT * 2],
+            [
+                rule,
+                "‹                   echo cp -r src/app build/out›",
+                "‹                 echo tar czf backup.tgz notes.t…›",
+                "‹              ›echo git «commit» -m fixup",
+                "‹                      echo ls›",
+                rule,
+                "P> echo X:commit",
+            ],
+            cols=49,
+            settings="YANK_ANY_PREVIEW_OFFSET=-21\n",
+        )
+
+    def test_from_the_right_word_over_two_lines(self):
+        # The word ends, for this, where its first line does.
+        rule = "‹" + "─" * 49 + "›"
+        self.check_screen(
+            self.MULTI_LINE + [": " + PREV * 2 + LEFT],
+            [
+                rule,
+                "‹                      echo s1 s2›",
+                '‹                    ›echo «"one»',
+                '‹                    ›«  two three"» four',
+                "‹                      echo t1›",
+                rule,
+                'P> : "one',
+                '  two three"',
+            ],
+            cols=49,
+            settings="YANK_ANY_PREVIEW_OFFSET=-21\n",
+        )
+
+
+class FullWidth(YankAnyTest):
+    """Rows may fill the last column: the terminal only wraps on the next character."""
+
+    def test_redrawn_at_the_bottom_of_the_screen(self):
+        filler = [f"echo line{number}" for number in range(8)]
+        rule = "‹" + "─" * 20 + "›"
+        self.check_screen(
+            commands(*filler, "echo " + "x" * 12) + ["ls " + PREV * 2 + LEFT + NEXT + PREV],
+            [
+                "line7",
+                "P> echo xxxxxxxxxxxx",
+                "xxxxxxxxxxxx",
+                rule,
+                "‹                ech…›",
+                "‹                ›«echo»",
+                "‹                ech…›",
+                rule,
+                "P> ls echo",
+            ],
+            cols=20,
+            lines=10,
+            settings="YANK_ANY_PREVIEW_OFFSET=-1\nYANK_ANY_CONTEXT=1\n",
+        )
+
+    def test_offset_past_the_last_column_is_the_last_column(self):
+        for offset in ("20", "21", "-1"):
+            with self.subTest(offset=offset):
+                self.check_screen(
+                    commands("echo a1 a2") + ["ls " + LEFT],
+                    ["‹" + " " * 13 + "›echo «a1»", "P> ls a1"],
+                    cols=20,
+                    settings=f"YANK_ANY_PREVIEW_OFFSET={offset}\nYANK_ANY_CONTEXT=0\nYANK_ANY_BORDER=0\n",
+                )
+
+
+class Lazy(YankAnyTest):
+    """No preview for a first M-. on a command of this shell, unless YANK_ANY_PREVIEW_LAZY=0."""
+
+    settings = "YANK_ANY_CONTEXT=1\n"
+    START = commands("echo a1 a2", "echo b1 b2")
+    SAVED = ["echo s1 s2", "echo t1 t2"]
+    rule = "‹" + "─" * 39 + "›"
+
+    def check(self, steps, expected, **options):
+        self.check_screen(steps, expected, cols=39, **options)
+
+    def test_first_press_shows_nothing(self):
+        self.check(self.START + ["ls " + PREV], ["P> echo b1 b2", "b1 b2", "P> ls b2"])
+
+    def test_second_press_shows_it(self):
+        self.check(
+            self.START + ["ls " + PREV * 2],
+            [self.rule, "‹" + " " * 29 + "›echo a1 «a2»", "‹" + " " * 29 + "echo b1 b2›", self.rule, "P> ls a2"],
+        )
+
+    def test_going_back_to_the_last_command_shows_it(self):
+        self.check(
+            self.START + ["ls " + PREV * 2 + NEXT],
+            [self.rule, "‹" + " " * 29 + "echo a1 a2›", "‹" + " " * 29 + "›echo b1 «b2»", self.rule, "P> ls b2"],
+        )
+
+    def test_another_word_shows_it(self):
+        expected = [self.rule, "‹" + " " * 32 + "echo a…›", "‹" + " " * 32 + "›echo «b1»", self.rule, "P> ls b1"]
+        for name, keys in (("first key", LEFT), ("second key", PREV + LEFT)):
+            with self.subTest(name):
+                self.check(self.START + ["ls " + keys], expected)
+
+    def test_next_prompt_is_lazy_again(self):
+        self.check(self.START + ["echo c1 " + PREV * 2 + "\r", "ls " + PREV], ["c1 a2", "P> ls a2"])
+
+    def test_command_from_the_history_file_is_shown(self):
+        self.check(
+            ["ls " + PREV],
+            [self.rule, "‹" + " " * 29 + "echo s1 s2›", "‹" + " " * 29 + "›echo t1 «t2»", self.rule, "P> ls t2"],
+            saved=self.SAVED,
+        )
+
+    def test_command_after_the_history_file_is_not(self):
+        self.check(commands("echo b1 b2") + ["ls " + PREV], ["P> echo b1 b2", "b1 b2", "P> ls b2"], saved=self.SAVED)
+
+    def test_duplicate_that_was_not_saved_is_shown(self):
+        # Nothing was added, so the last command is still the one in the file.
+        self.check(
+            commands("echo t1 t2") + ["ls " + PREV],
+            [self.rule, "‹" + " " * 29 + "echo s1 s2›", "‹" + " " * 29 + "›echo t1 «t2»", self.rule, "P> ls t2"],
+            saved=self.SAVED,
+        )
+
+    def test_real_settings(self):
+        screen, _ = run(self.START + ["ls " + PREV], profile=True, settings=self.settings)
+        self.assertNotIn("─", "".join(screen))
+        self.assertTrue(screen[-1].endswith("$ ls b2"), screen[-1])
+
+    def test_can_be_turned_off(self):
+        self.check(
+            self.START + ["ls " + PREV],
+            [self.rule, "‹" + " " * 29 + "echo a1 a2›", "‹" + " " * 29 + "›echo b1 «b2»", self.rule, "P> ls b2"],
+            settings="YANK_ANY_PREVIEW_LAZY=0\nYANK_ANY_CONTEXT=1\n",
         )
 
 
@@ -781,7 +1335,7 @@ class ProfileSettings(YankAnyTest):
     def test_display_of_a_long_command(self):
         screen, _ = run(commands(Display.LONG) + ["ls " + PREV + PREV], profile=True, settings=PLAIN)
         long = Display.LONG
-        self.assertEqual(screen[-3:-1], [long[:79].rstrip(), long[79:].replace("word12", "«word12»")])
+        self.assertEqual(screen[-3:-1], [long[:80].rstrip(), long[80:].replace("word12", "«word12»")])
         self.assertTrue(screen[-1].endswith("$ ls word12"), screen[-1])
 
 

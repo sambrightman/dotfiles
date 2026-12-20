@@ -57,7 +57,9 @@ The rules behind that:
 - **Several insertions in one line.** If you type something, or move the
   cursor, the next press starts a new insertion at the cursor and leaves the
   earlier one alone. The command in use carries over: `M-,` and `M-<` take
-  another word from the same command, and `M-.` moves to the one before it.
+  another word from the same command, and the first `M-.` or `M->` gives the
+  same word of the same command again. Only the next one moves to another
+  command.
 - **New prompt.** Everything resets when a new prompt is shown.
 
 Words are split the way bash history expansion splits them (`!:0`, `!:1`, …),
@@ -81,7 +83,7 @@ $ ls notes.txt
 
 - Commands are shown as they were typed: original spacing, and real line
   breaks for multi-line commands.
-- Long commands are broken into rows, one column short of the terminal width.
+- Long commands are broken into rows as wide as the terminal.
   A word that crosses a row break is highlighted on both rows.
 - The whole preview takes at most half the screen. The command in use comes
   first: if it is too tall on its own, it is cut to a window of rows around
@@ -98,6 +100,68 @@ set in a running shell as well as in a startup file:
 | `YANK_ANY_PREVIEW=0` | No preview at all; the keys still work             |
 | `YANK_ANY_CONTEXT=N` | Show N commands either side (default 2, 0 for none) |
 | `YANK_ANY_BORDER=0`  | No rule above and below                            |
+| `YANK_ANY_PREVIEW_LAZY=0` | Show the preview for a first `M-.` too, even on a command that is probably still on the screen (see below) |
+| `YANK_ANY_PREVIEW_ALIGN=right` | Keep the end of the current word in one column (the default); `left` for its start, `none` for no alignment |
+| `YANK_ANY_PREVIEW_OFFSET=N` | That column, counted from 1 (default 80); negative to count from the right. With `none`, the column every command starts in |
+
+### Lazy preview
+
+A plain `M-.` usually takes a word from the command just above, which is still
+on the screen. So the first `M-.` at a prompt only inserts the word. The preview appears with the next key: `M-.` again, `M->`,
+`M-,` or `M-<`. `M-,` and `M-<` as the first key always show it.
+
+Bash cannot see the screen, so "still on the screen" is a guess: the last
+command counts as on the screen if it was added to the history by this shell.
+In a new shell, where it comes from the history file, the preview is shown
+straight away. A command whose output was long, or that was followed by
+`clear`, has scrolled away and gets no preview either: press another key.
+
+Set `YANK_ANY_PREVIEW_LAZY=0` to have the preview from the first key every
+time.
+
+### Alignment
+
+The current word is kept in one column and the commands move instead, so the
+highlight does not jump sideways when you change command. Two settings say
+where:
+
+- `YANK_ANY_PREVIEW_ALIGN` is which end of the word stays put: `right`, the
+  default, for its last character, or `left` for its first.
+- `YANK_ANY_PREVIEW_OFFSET` is the column that character is in. Columns are
+  counted from 1. A negative number is counted from the right-hand side, -1
+  being the last column of the terminal. The default is 80. A column off
+  either side becomes the nearest one on the screen.
+
+With `YANK_ANY_PREVIEW_OFFSET=-1`, the ends of the words against the
+right-hand side:
+
+```
+────────────────────────────────────────────────
+                         cp -r src/app build/out
+             tar czf backup.tgz notes.txt photos
+                            git commit -m [fixup]
+────────────────────────────────────────────────
+```
+
+- Every command shown is moved sideways so that its word with the same number
+  is at the column, or its last word if it has fewer. So `M-.` and `M->` only
+  scroll the preview, and `M-,` and `M-<` slide the commands under the
+  highlight.
+- Lines are not wrapped. A multi-line command moves as one block.
+- A word that runs over several lines counts as ending where its first line
+  does.
+- Whatever does not fit on either side is cut, and a `…` takes the place of
+  the first or last column of the row to show it. The mark is left out where
+  it would cover the first or last character of the current word, so text can
+  be cut there without one.
+- It costs a lookup per word of every command shown, not only the one in use.
+
+With `YANK_ANY_PREVIEW_ALIGN=none` nothing is moved to follow the word: every
+command starts in the offset column, and long ones are wrapped over several
+rows, as described above, each row starting in that column too. The default
+offset of 80 is meant for aligned words, so set the offset as well, for
+example `YANK_ANY_PREVIEW_OFFSET=1` to start the commands at the left-hand
+side.
 
 ## Turning it off
 
@@ -163,7 +227,8 @@ Some of the code is there because of things that are easy to get wrong:
 - **Knowing how many rows were printed.** To replace the display, the next
   press moves the cursor up by the number of rows shown and clears to the end
   of the screen. The code breaks rows itself so that the terminal never wraps
-  and the count is exact. Bash cannot measure the width of a character, so
+  and the count is exact. A row may fill the last column: terminals only wrap
+  when another character is written after it, and what follows is a newline. Bash cannot measure the width of a character, so
   anything that is not ASCII is counted as two columns: such rows may break
   earlier than necessary, never later.
 - **The reset is inline in `PROMPT_COMMAND`, not a function.** `PROMPT_COMMAND`
@@ -205,6 +270,13 @@ that the commands that were run are still in the history.
 - Narrowing the terminal between two presses relies on the terminal rewrapping
   the rows already shown. In a terminal that truncates them instead, the next
   press can erase a row or two of earlier output.
+- A row that fills the last column relies on the terminal putting off the
+  wrap until the next character, as xterm, iTerm2, Terminal.app, kitty and
+  tmux do. In a terminal that wraps at once, such rows would leave a blank row
+  behind and the next press would erase one row too few.
+- On bash 4.1 to 4.3, if the line being typed comes to fill the terminal's
+  width exactly, bash leaves a copy of it behind on the next press. Bash 4.4
+  and later clear it.
 - Tabs and other control characters inside a command are shown as spaces.
 - Each lookup forks once per word of the command, and once per neighbouring
   command shown: about 26 ms for a 61-word command, unnoticeable for ordinary
