@@ -1,0 +1,174 @@
+# yank-any: cycle through any argument of previous commands
+
+Bash's `M-.` (`yank-last-arg`) inserts the last argument of the previous
+command, and pressing it again walks back through older commands. It can only
+ever give you the *last* argument. This feature replaces it with four keys that
+reach any word of any previous command, and shows the command being used above
+the prompt with the current word highlighted.
+
+The code is in `.bash_yank_any`, which `.bash_profile` sources.
+
+## Keys
+
+| Key   | Action                                   |
+|-------|------------------------------------------|
+| `M-.` | Go to the previous (older) command       |
+| `M->` | Go to the next (newer) command           |
+| `M-,` | Go to the previous word (leftwards)      |
+| `M-<` | Go to the next word (rightwards)         |
+
+On a US keyboard `>` is Shift-`.` and `<` is Shift-`,`, so `.` moves between
+commands, `,` moves between words, and Shift reverses the direction.
+
+Each press replaces the word inserted by the previous press, so you can keep
+pressing until the right one appears.
+
+## Behaviour
+
+Given this history, newest last:
+
+```
+cp -r src/app build/out
+tar czf backup.tgz notes.txt photos
+```
+
+| Keys            | Inserted     | Why                                           |
+|-----------------|--------------|-----------------------------------------------|
+| `M-.`           | `photos`     | Last word of the newest command               |
+| `M-.` `M-.`     | `build/out`  | Last word of the command before               |
+| `M-.` `M-,`     | `notes.txt`  | One word to the left                          |
+| `M-,`           | `notes.txt`  | As a first key it skips the last word         |
+| `M-<`           | `tar`        | As a first key it wraps round to the first    |
+| `M-.` `M-,` `M-,` `M-.` | `src/app` | The chosen position (word 2) is kept    |
+
+The rules behind that:
+
+- **Commands.** `M-.` moves one command back each time and stops silently at
+  the oldest one. `M->` moves forward again and stops at the newest.
+- **Words.** `M-,` moves left and wraps from word 0 (the command name) to the
+  last word. `M-<` moves right and wraps from the last word to word 0.
+- **Position is remembered.** Until you press `M-,` or `M-<` the position is
+  "the last word", whatever the length of each command. Once you have chosen a
+  position, `M-.` and `M->` keep that word number, or the last word if the
+  command is shorter.
+- **First press.** `M-,` or `M-<` pressed first act on the newest command as if
+  `M-.` had been pressed before them: `M-,` gives the word before the last and
+  `M-<` wraps to word 0.
+- **Several insertions in one line.** If you type something, or move the
+  cursor, the next press starts a new insertion at the cursor and leaves the
+  earlier one alone. The command in use carries over: `M-,` and `M-<` take
+  another word from the same command, and `M-.` moves to the one before it.
+- **New prompt.** Everything resets when a new prompt is shown.
+
+Words are split the way bash history expansion splits them (`!:0`, `!:1`, …),
+so a quoted string is one word and operators such as `|` and `>` are words of
+their own. Words are inserted exactly as they were typed, quotes included.
+
+## The display
+
+On the first press the command in use is printed above the prompt, with the
+current word in reverse video. Later presses replace it in place.
+
+```
+tar czf backup.tgz [notes.txt] photos
+$ ls notes.txt
+```
+
+- The command is shown as it was typed: original spacing, and real line breaks
+  for multi-line commands.
+- Long commands are broken into rows, one column short of the terminal width.
+  A word that crosses a row break is highlighted on both rows.
+- A command that would need more than half the screen is cut to a window of
+  rows around the current word, with a dim `…` row where text is left out.
+- The display stays in the scrollback after the command is run.
+
+## Turning it off
+
+`__yank_any_disable` restores the default bindings for the current shell:
+`yank-last-arg` on `M-.`, `end-of-history` on `M->`, `beginning-of-history` on
+`M-<`, and nothing on `M-,`.
+
+While it is on, `end-of-history` and `beginning-of-history` have no key.
+
+## Requirements
+
+- Bash 4.0 or later for `READLINE_LINE` and `READLINE_POINT`. Developed and
+  tested on bash 5.3 only.
+- Emacs editing mode.
+- A single-row prompt and a terminal that understands the usual ANSI escape
+  sequences (cursor up, clear to end of screen, reverse video).
+
+## How it works
+
+The keys are bound with `bind -x` to shell functions, which edit
+`READLINE_LINE` and `READLINE_POINT`.
+
+| Function                      | Role                                                         |
+|-------------------------------|--------------------------------------------------------------|
+| `__yank_any_command_cycle_*`   | `M-.` and `M->`: choose the command                          |
+| `__yank_any_argument_cycle*`   | `M-,` and `M-<`: choose the word                             |
+| `__yank_any_insert`            | Look the word up, show the command, replace the text in the line |
+| `__yank_any_word`              | Runs in a subshell: find the word and where it sits in the command |
+| `__yank_any_nth`               | Fetch one word by number                                     |
+| `__yank_any_show`              | Draw the command above the prompt                            |
+
+State lives in `__YANK_ANY_*` variables and is reset by a list of assignments
+appended to `PROMPT_COMMAND`.
+
+Some of the code is there because of things that are easy to get wrong:
+
+- **`history -p` deletes history inside a key binding.** Bash assumes the
+  newest history entry is the `history -p` command itself and removes it before
+  expanding. In a `bind -x` function that entry is your last real command, so
+  each call would both lose an entry and look one command too far back. The
+  lookups therefore run in a command substitution, where the damage cannot
+  reach the real shell. There, `history -s` adds an entry without deleting
+  one, and after it `history -p` stops deleting. So `__yank_any_word` adds a
+  throwaway entry and reads `!-(N+1)`. `HISTCONTROL` and `HISTIGNORE` are unset
+  in that subshell so the throwaway entry is always added. This is observed
+  behaviour of bash 5.3, not documented behaviour.
+- **Word 36 is special.** Readline stores the designator `$` (last word) as its
+  character code, 36, so `!:36` returns the last word instead of word 36.
+  `__yank_any_nth` gets word 36 from the range `35-37` instead.
+- **Finding the word in the command.** The display needs the position of the
+  word in the original text. Each word appears verbatim and in order, with only
+  whitespace between words, so the code searches for each word starting where
+  the previous one ended. Repeated words are therefore found correctly.
+- **Knowing how many rows were printed.** To replace the display, the next
+  press moves the cursor up by the number of rows shown and clears to the end
+  of the screen. The code breaks rows itself so that the terminal never wraps
+  and the count is exact. Bash cannot measure the width of a character, so
+  anything that is not ASCII is counted as two columns: such rows may break
+  earlier than necessary, never later.
+- **The reset is inline in `PROMPT_COMMAND`, not a function.** `PROMPT_COMMAND`
+  is exported, and a child shell that does not read its profile would
+  otherwise run a function it does not have at every prompt.
+- **A new insertion is detected by the cursor having moved** since the last
+  press. Typing a character and deleting it again puts the cursor back, so the
+  next press continues the old insertion.
+
+## Tests
+
+`tests/yank_any_test.py` starts an interactive bash on a pseudo-terminal, types
+keys into it, and checks the line being edited and a rendering of the screen.
+It needs only Python 3 and takes about half a minute:
+
+```
+python3 tests/yank_any_test.py
+```
+
+The tests are end-to-end on purpose. The history deletion described above only
+happens when a key is pressed in an interactive shell, so calling the functions
+from a script would not have caught it. After every case the test also checks
+that the commands that were run are still in the history.
+
+## Known limits
+
+- Narrowing the terminal between two presses relies on the terminal rewrapping
+  the rows already shown. In a terminal that truncates them instead, the next
+  press can erase a row or two of earlier output.
+- Tabs and other control characters inside a command are shown as spaces.
+- Each lookup forks once per word of the command: about 26 ms for a 61-word
+  command, unnoticeable for ordinary ones.
+- The display left in the scrollback is not removed when the command runs;
+  bash offers no hook between Enter and execution that could do it cleanly.
