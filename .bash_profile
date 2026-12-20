@@ -585,14 +585,18 @@ __BASHARG_ARG_TARGET_INDEX=          # index wanted; empty means the last word
 declare -i __BASHARG_INSERT_START=0
 declare -i __BASHARG_INSERT_END=0
 declare -i __BASHARG_PREV_POINT=0
+__BASHARG_SHOWN=                     # set once the command is shown above the prompt
 
 # Print the index of the word chosen from history entry $1 (a negative offset),
 # then the word itself: word $2, or the last word if $2 is empty or too high.
+# Also show the whole entry on the terminal with that word highlighted, after
+# printing $3. Bash clears the prompt row before a key binding runs and redraws
+# the prompt below whatever the binding prints.
 # Only call this in a command substitution. In a key binding `history -p`
 # deletes the newest entry before expanding, unless `history -s` ran first, and
 # in a command substitution `history -s` adds its entry without deleting one.
 __basharg_word() {
-    local event index=$2 max=0
+    local event index=$2 max=0 word before='' after='' width=$((${COLUMNS:-80} - 1))
     unset HISTCONTROL HISTIGNORE # so that the next line always adds an entry
     history -s __basharg_word
     event="!-$((1 - $1))" # one further back, to skip the entry just added
@@ -601,13 +605,24 @@ __basharg_word() {
         ((max++))
     done
     [[ -z ${index} ]] || ((index > max)) && index=${max}
+    word=$(history -p "${event}:${index}")
     echo "${index}"
-    history -p "${event}:${index}"
+    echo "${word}"
+
+    ((index > 0)) && before="$(history -p "${event}:0-$((index - 1))") "
+    ((index < max)) && after=" $(history -p "${event}:$((index + 1))-${max}")"
+    # Keep it to one row: the next press overwrites exactly one row.
+    before=${before//$'\n'/ } word=${word//$'\n'/ } after=${after//$'\n'/ }
+    before=${before:0:width}
+    word=${word:0:width-${#before}}
+    after=${after:0:width-${#before}-${#word}}
+    printf '%s\e[2K%s\e[7m%s\e[m%s\n' "$3" "${before}" "${word}" "${after}" >&2
 }
 
 __basharg_insert() { # $1: history offset, $2: wanted word index
     local out arg
-    out=$(__basharg_word "$1" "$2") || return 1
+    out=$(__basharg_word "$1" "$2" "${__BASHARG_SHOWN}") || return 1
+    __BASHARG_SHOWN=$'\e[A' # from now on, move up and overwrite the row shown
     arg=${out#*$'\n'}
     __BASHARG_CMD_INDEX=$1
     __BASHARG_ARG_TARGET_INDEX=$2
@@ -658,6 +673,6 @@ bind -x '"\e,": __basharg_argument_cycle'
 
 # Inline assignments, not a function: PROMPT_COMMAND is exported, and child
 # shells that do not read this file would not have the function.
-PROMPT_COMMAND="${PROMPT_COMMAND:+${PROMPT_COMMAND};}__BASHARG_CMD_INDEX=0 __BASHARG_ARG_INDEX=0 __BASHARG_ARG_TARGET_INDEX= __BASHARG_INSERT_START=0 __BASHARG_INSERT_END=0 __BASHARG_PREV_POINT=0"
+PROMPT_COMMAND="${PROMPT_COMMAND:+${PROMPT_COMMAND};}__BASHARG_CMD_INDEX=0 __BASHARG_ARG_INDEX=0 __BASHARG_ARG_TARGET_INDEX= __BASHARG_INSERT_START=0 __BASHARG_INSERT_END=0 __BASHARG_PREV_POINT=0 __BASHARG_SHOWN="
 
 require ~/.bash_work
