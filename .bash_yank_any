@@ -32,10 +32,12 @@ declare -i __YANK_ANY_CMD_INDEX=0     # history offset in use (-1 = newest, 0 = 
 declare -i __YANK_ANY_ARG_INDEX=0     # index of the word currently inserted
 declare -i __YANK_ANY_ARG_COUNT=0     # number of words in the command in use
 __YANK_ANY_ARG_TARGET_INDEX=          # index wanted; empty means the last word
-declare -i __YANK_ANY_INSERT_START=0
-declare -i __YANK_ANY_INSERT_END=0
-declare -i __YANK_ANY_PREV_POINT=0
+declare -i __YANK_ANY_INSERT_START=0  # where the inserted word starts in the line
+declare -i __YANK_ANY_INSERT_END=0    # and where it ends
+declare -i __YANK_ANY_PREV_POINT=0    # where the last insertion left the cursor
 __YANK_ANY_SHOWN=                     # widths of the rows shown above the prompt
+# __YANK_ANY_SESSION is "last" and `history 1` at the first prompt. It is set
+# there, and left alone here so that reading this file again does not lose it.
 
 # Print word $2 of history event $1, or fail if it has no such word. Word 36
 # needs a detour: readline takes the designator 36 for `$` (ASCII 36), the last
@@ -158,11 +160,11 @@ __yank_any_fit() {
 # five, width, align and margin are variables of the caller.
 #
 # If ${align} is negative, long lines are broken into several rows, which
-# start ${margin} columns in. Otherwise
-# each line is one row, and all of them are moved sideways by the same amount,
-# so that offset $2 of the text comes ${align} columns in. What does not fit on
-# either side is cut and marked, unless the mark would cover the first or last
-# character of the part of the text from offset $3 to offset $4, if given.
+# start ${margin} columns in. Otherwise each line is one row, and all of them
+# are moved sideways by the same amount, so that offset $2 of the text comes
+# ${align} columns in. What does not fit on either side is cut and marked,
+# unless the mark would cover the first or last character of the part of the
+# text from offset $3 to offset $4, if given.
 __yank_any_rows() {
     local text=$1 nl=$'\n' line pad tail
     local -i from=0 to line_end w shift=0
@@ -211,34 +213,37 @@ __yank_any_rows() {
 # and its neighbours in the history dimmed around it. $4 is how many commands
 # there are, oldest first, and $3 the number of the one in use among them, from
 # 0. Then come an anchor for each of them (see __yank_any_word), and their
-# texts. Bash clears the prompt before a key binding runs and redraws it below
-# what was printed.
+# texts. ${edge}, a variable of the caller, is which end of the word to align.
+# Bash clears the prompt before a key binding runs and redraws it below what
+# was printed.
 __yank_any_show() {
     local nl=$'\n' dim=$'\e[2m' reverse=$'\e[7m' plain=$'\e[m' text row out=''
-    local -i cols=${COLUMNS:-80} start=$1 end=$(($1 + $2)) current=$3 number=$4
+    local -i start=$1 end=$(($1 + $2)) current=$3 number=$4
     shift 4
-    local -i width body left rows=0 border=1 first=0 last line=0 total w i j n hs he step
+    local -a anchors=("${@:1:number}") texts=("${@:number + 1}")
+    # Rows may be as wide as the terminal: it only wraps when something is
+    # written after its last column, and what comes next is a newline.
+    local -i width=${COLUMNS:-80} border=1 body left rows=0
     local -i align=-1 # how many columns in to put the word, if it is aligned
     local -i margin=0 # how many columns in to start every command, if not
-    local -a anchors=("${@:1:number}") texts=("${@:number + 1}")
+    local -i first=0 last line total w i j n hs he step
     local -a previous froms tos widths pads tails take shown=() shown_widths=()
+    ((width > 0)) || width=1
     [[ ${YANK_ANY_BORDER:-1} == 0 ]] && border=0
 
     # Go back up over the rows shown last time. Their widths are remembered
     # instead of their number in case the terminal was resized and rewrapped.
     IFS=' ' read -ra previous <<<"${__YANK_ANY_SHOWN}"
     for w in "${previous[@]}"; do
-        ((rows += w > cols ? (w + cols - 1) / cols : 1))
+        ((rows += w > width ? (w + width - 1) / width : 1))
     done
     ((rows > 0)) && printf -v out '\e[%dA' "${rows}"
     out+=$'\e[J'
 
-    # Rows may be as wide as the terminal: it only wraps when something is
-    # written after its last column, and what comes next is a newline. Control
-    # characters other than newlines would move the cursor, so they become
-    # spaces.
-    width=$((cols > 0 ? cols : 1))
+    # Control characters other than newlines would move the cursor, so they
+    # become spaces.
     texts=("${texts[@]//[^[:print:]${nl}]/ }")
+
     # The offset is a column, counted from 1. A word that starts there, or a
     # command, is that many columns in less one; a word that ends there ends
     # that many columns in.
@@ -246,9 +251,10 @@ __yank_any_show() {
     ((align < 0)) && align=$((width + align + 1))
     ((align < 1)) && align=1
     ((align > width)) && align=${width}
-    case ${YANK_ANY_PREVIEW_ALIGN:-right} in
-        none) margin=$((align - 1)) align=-1 ;;
+    case ${edge} in
         left) ((align--)) ;;
+        right) ;;
+        *) margin=$((align - 1)) align=-1 ;;
     esac
 
     # The whole preview may take half the screen. The command in use comes
@@ -258,14 +264,14 @@ __yank_any_show() {
     __yank_any_rows "${texts[current]}" "${anchors[current]}" "${start}" "${end}"
     total=${#froms[@]}
     last=$((total - 1))
-    for ((i = 0; i < total; i++)); do
-        ((froms[i] <= start)) && line=${i}
-    done
+    # The row that the word starts on. Aligned, there is a row for each line
+    # of the command, and the start of the row may be cut off.
     if ((align >= 0)); then
-        # A row for each line, and the start of this one may be cut off.
         row=${texts[current]:0:start}
         row=${row//[^${nl}]/}
         line=${#row}
+    else
+        for ((line = last; froms[line] > start; line--)); do :; done
     fi
     if ((total > body)); then
         first=$((line - (body - 2) / 2))
@@ -296,13 +302,9 @@ __yank_any_show() {
     fi
     for ((i = 0; i < number; i++)); do
         text=${texts[i]}
-        ((i == current || ${take[i]:-0} > 0)) || continue
-        if ((i == current)); then
-            __yank_any_rows "${text}" "${anchors[i]}" "${start}" "${end}"
-        else
-            __yank_any_rows "${text}" "${anchors[i]}"
-        fi
         if ((i != current)); then
+            ((${take[i]:-0} > 0)) || continue
+            __yank_any_rows "${text}" "${anchors[i]}"
             for ((j = 0; j < take[i]; j++)); do
                 row=${pads[j]}${text:froms[j]:tos[j] - froms[j]}${tails[j]}
                 if ((j == take[i] - 1 && take[i] < ${#froms[@]})) && [[ -z ${tails[j]} ]]; then
@@ -314,6 +316,7 @@ __yank_any_show() {
             done
             continue
         fi
+        __yank_any_rows "${text}" "${anchors[i]}" "${start}" "${end}"
         if ((first > 0)); then
             shown+=("${dim}${pads[0]}…${plain}")
             shown_widths+=($((margin + 1)))
@@ -346,7 +349,7 @@ __yank_any_show() {
 
 # Set the caller's point to where the cursor is in the line, in characters.
 # Before bash 5.0 READLINE_POINT counts bytes. Everything here counts
-# characters, so it is converted on the way in and on the way out.
+# characters, so it is converted here, and back in __yank_any_insert.
 __yank_any_point() {
     local before
     point=${READLINE_POINT}
@@ -365,19 +368,27 @@ __yank_any_resumed() {
     ((point != __YANK_ANY_PREV_POINT))
 }
 
-__yank_any_insert() { # $1: history offset, $2: wanted word index
+# Whether the newest history entry was added by this shell, and so is probably
+# still on the screen: its number is higher than that of the newest one at the
+# first prompt. (HISTCMD would say the same, but only from bash 5.1.)
+__yank_any_recent() {
+    local first newest rest
+    IFS=' ' read -r rest first rest <<<"${__YANK_ANY_SESSION}"
+    IFS=' ' read -r newest rest < <(history 1)
+    [[ ${first:=0} != *[!0-9]* && ${newest:=0} != *[!0-9]* ]] && ((first < newest))
+}
+
+# Replace the word inserted last, or insert at the cursor if it has moved since,
+# with word $2 of history entry $1 (see __yank_any_word), and show the preview.
+__yank_any_insert() {
     local out text arg index start length count edge=''
-    local -i context=0 number i pos=0 point=${READLINE_POINT}
+    local -i context=0 preview=1 number i pos=0 point
     local -a fields texts
-    local -i preview=1
     [[ ${YANK_ANY_PREVIEW:-1} != 0 ]] || preview=0
-    # The last command is from this shell, and not from the history file, if
-    # its number is higher than that of the last one at the first prompt.
-    # (HISTCMD would say the same, but only from bash 5.1.)
-    if [[ ${YANK_ANY_PREVIEW_LAZY:-1} != 0 && $1 == -1 && -z $2 ]] && ((__YANK_ANY_CMD_INDEX == 0)); then
-        IFS=' ' read -r out index out <<<"${__YANK_ANY_SESSION}"
-        IFS=' ' read -r start out < <(history 1)
-        [[ ${index:-0} == *[!0-9]* || ${start:-0} == *[!0-9]* ]] || ((${index:-0} >= ${start:-0})) || preview=0
+    # No preview for a first M-. on a command that is still on the screen.
+    if [[ ${YANK_ANY_PREVIEW_LAZY:-1} != 0 && $1 == -1 && -z $2 ]] &&
+        ((__YANK_ANY_CMD_INDEX == 0)) && __yank_any_recent; then
+        preview=0
     fi
     if ((preview)); then
         context=${YANK_ANY_CONTEXT:-2}
@@ -417,31 +428,23 @@ __yank_any_insert() { # $1: history offset, $2: wanted word index
     __YANK_ANY_INSERT_END=$((__YANK_ANY_INSERT_START + ${#arg}))
     __YANK_ANY_PREV_POINT=${__YANK_ANY_INSERT_END}
     READLINE_POINT=${__YANK_ANY_INSERT_END}
-    if ((BASH_VERSINFO[0] < 5)); then
+    if ((BASH_VERSINFO[0] < 5)); then # back to bytes: see __yank_any_point
         out=${READLINE_LINE:0:READLINE_POINT}
         READLINE_POINT=$(LC_ALL=C && echo "${#out}")
     fi
 }
 
-__yank_any_command_cycle_prev() {
+# $1 is -1 for the command before the one in use, 1 for the one after it.
+__yank_any_command_cycle() {
+    local -i offset=$((__YANK_ANY_CMD_INDEX + $1))
     # After something else was typed, the first press starts a new insertion
     # from the command that was in use, and only the next one moves on.
-    if __yank_any_resumed; then
-        __yank_any_insert "${__YANK_ANY_CMD_INDEX}" "${__YANK_ANY_ARG_TARGET_INDEX}"
-    else
-        __yank_any_insert "$((__YANK_ANY_CMD_INDEX - 1))" "${__YANK_ANY_ARG_TARGET_INDEX}"
-    fi
+    __yank_any_resumed && offset=${__YANK_ANY_CMD_INDEX}
+    ((offset < 0)) || return 0
+    __yank_any_insert "${offset}" "${__YANK_ANY_ARG_TARGET_INDEX}"
 }
 
-__yank_any_command_cycle_next() {
-    if __yank_any_resumed; then
-        __yank_any_insert "${__YANK_ANY_CMD_INDEX}" "${__YANK_ANY_ARG_TARGET_INDEX}"
-    elif ((__YANK_ANY_CMD_INDEX < -1)); then
-        __yank_any_insert "$((__YANK_ANY_CMD_INDEX + 1))" "${__YANK_ANY_ARG_TARGET_INDEX}"
-    fi
-}
-
-__yank_any_argument_cycle() {
+__yank_any_argument_cycle_prev() {
     # The first press goes straight to the word before the last: M-. already
     # gives the last one.
     if ((__YANK_ANY_CMD_INDEX == 0)); then
@@ -473,9 +476,9 @@ __yank_any_disable() {
     bind '"\e>": end-of-history'
 }
 
-bind -x '"\e.": __yank_any_command_cycle_prev'
-bind -x '"\e>": __yank_any_command_cycle_next'
-bind -x '"\e,": __yank_any_argument_cycle'
+bind -x '"\e.": __yank_any_command_cycle -1'
+bind -x '"\e>": __yank_any_command_cycle 1'
+bind -x '"\e,": __yank_any_argument_cycle_prev'
 bind -x '"\e<": __yank_any_argument_cycle_next'
 
 # Inline assignments, not a function: PROMPT_COMMAND is exported, and child

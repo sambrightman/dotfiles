@@ -188,7 +188,7 @@ The keys are bound with `bind -x` to shell functions, which edit
 
 | Function                      | Role                                                         |
 |-------------------------------|--------------------------------------------------------------|
-| `__yank_any_command_cycle_*`   | `M-.` and `M->`: choose the command                          |
+| `__yank_any_command_cycle`     | `M-.` and `M->`: choose the command                          |
 | `__yank_any_argument_cycle*`   | `M-,` and `M-<`: choose the word                             |
 | `__yank_any_insert`            | Look the word up, show the command, replace the text in the line |
 | `__yank_any_word`              | Runs in a subshell: find the word, where it sits in the command, and the neighbouring commands |
