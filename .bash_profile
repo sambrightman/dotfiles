@@ -634,9 +634,12 @@ __basharg_command_cycle_next() {
 }
 
 __basharg_argument_cycle() {
+    # The first press goes straight to the word before the last: M-. already
+    # gives the last one.
     if ((__BASHARG_CMD_INDEX == 0)); then
-        __basharg_insert -1 ''
-    elif ((__BASHARG_ARG_INDEX > 0)); then
+        __basharg_insert -1 '' || return
+    fi
+    if ((__BASHARG_ARG_INDEX > 0)); then
         __basharg_insert ${__BASHARG_CMD_INDEX} $((__BASHARG_ARG_INDEX - 1))
     else
         __basharg_insert ${__BASHARG_CMD_INDEX} ''
