@@ -3,6 +3,10 @@
 # one. See docs/yank-any.md; the tests are in tests/yank_any_test.py.
 #   M-.  previous command    M->  next command
 #   M-,  previous argument   M-<  next argument
+
+# READLINE_LINE needs bash 4.0: before that, leave the default keys alone.
+((BASH_VERSINFO[0] >= 4)) || return 0
+
 declare -i __YANK_ANY_CMD_INDEX=0     # history offset in use (-1 = newest, 0 = none yet)
 declare -i __YANK_ANY_ARG_INDEX=0     # index of the word currently inserted
 declare -i __YANK_ANY_ARG_COUNT=0     # number of words in the command in use
@@ -29,7 +33,7 @@ __yank_any_nth() {
         words=$(history -p "$1:35-\$")
         [[ ${words} != "${before}" ]] || return 1
     fi
-    echo "${words#"${before} "}"
+    printf '%s\n' "${words#"${before} "}" # not echo: the word may be -n
 }
 
 # Print "index start length count" for the word chosen from history entry $1
@@ -60,7 +64,7 @@ __yank_any_word() {
     ((count > 0)) || return 1
     [[ -z ${index} ]] || ((index >= count)) && index=$((count - 1))
     echo "${index} ${starts[index]} ${lengths[index]} ${count}"
-    echo "${text}"
+    printf '%s\n' "${text}"
 }
 
 # Show text $1 above the prompt, with the $3 characters from offset $2
@@ -74,7 +78,7 @@ __yank_any_show() {
 
     # Go back up over the rows shown last time. Their widths are remembered
     # instead of their number in case the terminal was resized and rewrapped.
-    read -ra previous <<<"${__YANK_ANY_SHOWN}"
+    IFS=' ' read -ra previous <<<"${__YANK_ANY_SHOWN}"
     for w in "${previous[@]}"; do
         ((rows += w > cols ? (w + cols - 1) / cols : 1))
     done
@@ -146,7 +150,7 @@ __yank_any_show() {
 __yank_any_insert() { # $1: history offset, $2: wanted word index
     local out text arg index start length count
     out=$(__yank_any_word "$1" "$2") || return 1
-    read -r index start length count <<<"${out%%$'\n'*}"
+    IFS=' ' read -r index start length count <<<"${out%%$'\n'*}"
     text=${out#*$'\n'}
     arg=${text:start:length}
     __yank_any_show "${text}" "${start}" "${length}"
@@ -167,12 +171,12 @@ __yank_any_insert() { # $1: history offset, $2: wanted word index
 }
 
 __yank_any_command_cycle_prev() {
-    __yank_any_insert $((__YANK_ANY_CMD_INDEX - 1)) "${__YANK_ANY_ARG_TARGET_INDEX}"
+    __yank_any_insert "$((__YANK_ANY_CMD_INDEX - 1))" "${__YANK_ANY_ARG_TARGET_INDEX}"
 }
 
 __yank_any_command_cycle_next() {
     ((__YANK_ANY_CMD_INDEX < -1)) || return
-    __yank_any_insert $((__YANK_ANY_CMD_INDEX + 1)) "${__YANK_ANY_ARG_TARGET_INDEX}"
+    __yank_any_insert "$((__YANK_ANY_CMD_INDEX + 1))" "${__YANK_ANY_ARG_TARGET_INDEX}"
 }
 
 __yank_any_argument_cycle() {
@@ -182,9 +186,9 @@ __yank_any_argument_cycle() {
         __yank_any_insert -1 '' || return
     fi
     if ((__YANK_ANY_ARG_INDEX > 0)); then
-        __yank_any_insert ${__YANK_ANY_CMD_INDEX} $((__YANK_ANY_ARG_INDEX - 1))
+        __yank_any_insert "${__YANK_ANY_CMD_INDEX}" "$((__YANK_ANY_ARG_INDEX - 1))"
     else
-        __yank_any_insert ${__YANK_ANY_CMD_INDEX} ''
+        __yank_any_insert "${__YANK_ANY_CMD_INDEX}" ''
     fi
 }
 
@@ -194,9 +198,9 @@ __yank_any_argument_cycle_next() {
     if ((__YANK_ANY_CMD_INDEX == 0)); then
         __yank_any_insert -1 0
     elif ((__YANK_ANY_ARG_INDEX + 1 < __YANK_ANY_ARG_COUNT)); then
-        __yank_any_insert ${__YANK_ANY_CMD_INDEX} $((__YANK_ANY_ARG_INDEX + 1))
+        __yank_any_insert "${__YANK_ANY_CMD_INDEX}" "$((__YANK_ANY_ARG_INDEX + 1))"
     else
-        __yank_any_insert ${__YANK_ANY_CMD_INDEX} 0
+        __yank_any_insert "${__YANK_ANY_CMD_INDEX}" 0
     fi
 }
 

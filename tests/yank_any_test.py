@@ -6,6 +6,10 @@ checks what a terminal would show. This is deliberate: the bugs worth catching
 only exist when a key is pressed in an interactive shell (see docs/yank-any.md).
 
 Run with:  python3 tests/yank_any_test.py
+To test another bash:  YANK_ANY_BASH=/path/to/bash python3 tests/yank_any_test.py
+
+Nothing here can reach your own history: each bash gets an environment with
+nothing in it but a temporary HOME, and a HISTFILE inside that directory.
 """
 
 import fcntl
@@ -16,14 +20,39 @@ import select
 import shutil
 import signal
 import struct
+import subprocess
 import tempfile
 import termios
 import time
 import unittest
 
-SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".bash_yank_any")
-BASH = shutil.which("bash")
+REPO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+SCRIPT = os.path.join(REPO, ".bash_yank_any")
+BASH = os.environ.get("YANK_ANY_BASH") or shutil.which("bash")
+BASH_VERSION = tuple(
+    int(part)
+    for part in subprocess.run(
+        [BASH, "-c", 'echo "${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"'],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+)
 PROMPT = "P> "
+PROFILE_PROMPT = "]$ "  # how the prompt ends when run(profile=True)
+
+
+def profile_settings():
+    """The history and shell options that .bash_profile really sets.
+
+    They are read from the file so that the tests follow it. HISTFILE is not
+    among them; run() sets it afterwards, to a temporary file.
+    """
+    wanted = re.compile(r"(shopt -s \w+|export (HIST\w*|PROMPT_COMMAND)=.*)\n")
+    with open(os.path.join(REPO, ".bash_profile")) as handle:
+        lines = [line for line in handle if wanted.fullmatch(line)]
+    assert lines and not any("HISTFILE=" in line for line in lines), lines
+    return "".join(lines)
 
 PREV = "\x1b."  # M-.  previous command
 NEXT = "\x1b>"  # M->  next command
@@ -136,25 +165,36 @@ class Screen:
         return result
 
 
-def run(steps, cols=80, lines=24, histcontrol="ignoreboth", histignore=""):
+def run(steps, cols=80, lines=24, histcontrol="ignoreboth", histignore="", profile=False):
     """Type the steps into a fresh bash; return (screen rows, history listing).
 
     A string ending in Enter or Ctrl-C is waited for until the next prompt.
     Any other string is keys: it is waited for until the output goes quiet.
     The screen is captured after the last step; the history after that.
+
+    With profile=True the shell has the settings from .bash_profile, another
+    hook in PROMPT_COMMAND, and a prompt that runs commands, like the real one.
     """
+    prompt = PROFILE_PROMPT if profile else PROMPT
     with tempfile.TemporaryDirectory() as tmp:
         rcfile = os.path.join(tmp, "rc")
         with open(rcfile, "w") as handle:
-            handle.write(
-                f"PS1='{PROMPT}'\n"
-                f"HISTFILE='{tmp}/history'\n"
-                f"HISTCONTROL='{histcontrol}'\n"
-                f"HISTIGNORE='{histignore}'\n"
-                "unset HISTTIMEFORMAT\n"
-                "PROMPT_COMMAND='history -a'\n"
-                f"source '{SCRIPT}'\n"
-            )
+            if profile:
+                handle.write(
+                    profile_settings()
+                    + "__hook() { :; }\n"
+                    + "PROMPT_COMMAND+=';__hook'\n"
+                    + """PS1='$(echo "(venv)")[\\u@\\h \\W$(echo " (master)")]\\$ '\n"""
+                )
+            else:
+                handle.write(
+                    f"PS1='{PROMPT}'\n"
+                    f"HISTCONTROL='{histcontrol}'\n"
+                    f"HISTIGNORE='{histignore}'\n"
+                    "unset HISTTIMEFORMAT\n"
+                    "PROMPT_COMMAND='history -a'\n"
+                )
+            handle.write(f"HISTFILE='{tmp}/history'\nsource '{SCRIPT}'\n")
         env = {
             "TERM": "xterm-256color",
             "LC_ALL": "en_US.UTF-8",
@@ -163,6 +203,7 @@ def run(steps, cols=80, lines=24, histcontrol="ignoreboth", histignore=""):
         }
         pid, master = pty.fork()
         if pid == 0:
+            os.chdir(tmp)
             os.execve(BASH, [BASH, "--noprofile", "--rcfile", rcfile, "-i"], env)
         output = ""
         try:
@@ -178,7 +219,7 @@ def run(steps, cols=80, lines=24, histcontrol="ignoreboth", histignore=""):
                         output += os.read(master, 65536).decode()
                     elif not until_prompt:
                         return
-                    elif len(output) > start and output.endswith(PROMPT):
+                    elif len(output) > start and output.endswith(prompt):
                         return
                 raise TimeoutError(f"bash did not settle; output so far: {output!r}")
 
@@ -210,14 +251,23 @@ def commands(*lines):
     return [line + "\r" for line in lines]
 
 
-@unittest.skipUnless(BASH, "bash not found")
 class YankAnyTest(unittest.TestCase):
     maxDiff = None
+    supported = True  # these tests are for a bash that yank-any supports
+
+    @classmethod
+    def setUpClass(cls):
+        if (BASH_VERSION >= (4, 0)) != cls.supported:
+            raise unittest.SkipTest(f"not for bash {BASH_VERSION[0]}.{BASH_VERSION[1]}")
 
     def check_line(self, steps, expected, **options):
         """The line being edited (the last row) is the prompt plus expected."""
         screen, history = run(steps, **options)
-        self.assertEqual(screen[-1], PROMPT + expected, "\n".join(screen))
+        if options.get("profile"):
+            self.assertTrue(screen[-1].startswith("(venv)["), screen[-1])
+            self.assertTrue(screen[-1].endswith(" (master)]$ " + expected), screen[-1])
+        else:
+            self.assertEqual(screen[-1], PROMPT + expected, "\n".join(screen))
         self.assertNotIn("bash:", "\n".join(screen))
         self.check_history(steps, history)
 
@@ -328,6 +378,20 @@ class Insertion(YankAnyTest):
 
     def test_one_word_command(self):
         self.check_line(commands("true") + ["echo X:" + LEFT], "echo X:true")
+
+    def test_empty_history(self):
+        self.check_line(["echo X:" + PREV + LEFT + RIGHT + NEXT], "echo X:")
+
+    def test_changed_ifs(self):
+        for ifs in (":", "-", "0"):
+            with self.subTest(ifs=ifs):
+                steps = commands(f"IFS={ifs}", *HISTORY) + ["echo X:" + PREV * 2 + LEFT + RIGHT]
+                self.check_line(steps, "echo X:b2")
+
+    def test_word_that_is_an_echo_option(self):
+        steps = commands("true " + "w " * 35 + "-n z", "true a -e -n") + [": " + PREV + LEFT]
+        self.check_line(steps, ": -e", cols=400)
+        self.check_line(steps[:1] + [": " + PREV + LEFT], ": -n", cols=400)
 
     def test_non_ascii(self):
         steps = commands("echo é1 ü2 ñ3") + ["echo ñ:" + PREV + LEFT]
@@ -576,7 +640,52 @@ class Disable(YankAnyTest):
         self.assertEqual(screen[-2:], ["P> __yank_any_disable", "P> echo X:c4"])
 
 
+class ProfileSettings(YankAnyTest):
+    """The same again with the settings from .bash_profile."""
+
+    def test_insertion(self):
+        for name, (steps, expected) in Insertion.CASES.items():
+            with self.subTest(name):
+                self.check_line(Insertion.START + steps, expected, profile=True)
+
+    def test_display(self):
+        screen, _ = run(commands(*HISTORY) + ["echo X:" + PREV + LEFT], profile=True)
+        self.assertEqual(screen[-2], 'echo "c 1" c2 «c3» c4')
+
+    def test_display_of_a_long_command(self):
+        screen, _ = run(commands(Display.LONG) + ["ls " + PREV + PREV], profile=True)
+        long = Display.LONG
+        self.assertEqual(screen[-3:-1], [long[:79].rstrip(), long[79:].replace("word12", "«word12»")])
+        self.assertTrue(screen[-1].endswith("$ ls word12"), screen[-1])
+
+
+class Isolation(YankAnyTest):
+    """The shells under test must not be able to reach the real home directory."""
+
+    def test_history_and_home_are_temporary(self):
+        real_home = os.path.expanduser("~")
+        for profile in (False, True):
+            with self.subTest(profile=profile):
+                screen, _ = run(commands('echo "$HISTFILE" ~ "$PWD"'), cols=600, profile=profile)
+                paths = screen[-2].split()
+                self.assertEqual(len(paths), 3, screen)
+                for path in paths:
+                    self.assertNotIn(real_home, path)
+                    self.assertTrue(os.path.realpath(path).startswith(os.path.realpath(tempfile.gettempdir())), path)
+
+
+class UnsupportedBash(YankAnyTest):
+    """Before bash 4.0 the file must leave the default keys alone."""
+
+    supported = False
+
+    def test_default_keys_are_kept(self):
+        screen, _ = run(commands(*HISTORY) + ["echo X:" + PREV + PREV])
+        self.assertEqual(screen[-2:], ["c 1 c2 c3 c4", "P> echo X:b2"])
+
+
 del YankAnyTest  # only a base class: do not collect it
 
 if __name__ == "__main__":
+    print(f"bash {'.'.join(map(str, BASH_VERSION))}: {BASH}")
     unittest.main()

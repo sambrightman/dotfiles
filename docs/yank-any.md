@@ -92,8 +92,9 @@ While it is on, `end-of-history` and `beginning-of-history` have no key.
 
 ## Requirements
 
-- Bash 4.0 or later for `READLINE_LINE` and `READLINE_POINT`. Developed and
-  tested on bash 5.3 only.
+- Bash 4.0 or later for `READLINE_LINE` and `READLINE_POINT`. On an older bash
+  the file does nothing and the default keys stay as they are (tested on 3.2).
+- Developed and tested on bash 5.3. Versions 4.0 to 5.2 are untested.
 - Emacs editing mode.
 - A single-row prompt and a terminal that understands the usual ANSI escape
   sequences (cursor up, clear to end of screen, reverse video).
@@ -151,11 +152,18 @@ Some of the code is there because of things that are easy to get wrong:
 
 `tests/yank_any_test.py` starts an interactive bash on a pseudo-terminal, types
 keys into it, and checks the line being edited and a rendering of the screen.
-It needs only Python 3 and takes about half a minute:
+It needs only Python 3 and takes about a minute:
 
 ```
 python3 tests/yank_any_test.py
+YANK_ANY_BASH=/path/to/other/bash python3 tests/yank_any_test.py
 ```
+
+One group of tests runs with the history settings and shell options that
+`.bash_profile` really sets, which it reads from that file, and with a prompt
+that runs commands. Each shell under test gets an empty environment, a
+temporary `HOME` and a `HISTFILE` inside it, so the tests cannot touch your
+own history; one test checks exactly that.
 
 The tests are end-to-end on purpose. The history deletion described above only
 happens when a key is pressed in an interactive shell, so calling the functions
