@@ -3,6 +3,11 @@
 # one. See docs/yank-any.md; the tests are in tests/yank_any_test.py.
 #   M-.  previous command    M->  next command
 #   M-,  previous argument   M-<  next argument
+#
+# Settings, which can be changed at any time:
+#   YANK_ANY_PREVIEW=0  do not show the command in use above the prompt
+#   YANK_ANY_CONTEXT=N  show N history entries either side of it (default 2)
+#   YANK_ANY_BORDER=0   no rule above and below the preview
 
 # READLINE_LINE needs bash 4.0: before that, leave the default keys alone.
 ((BASH_VERSINFO[0] >= 4)) || return 0
@@ -36,17 +41,19 @@ __yank_any_nth() {
     printf '%s\n' "${words#"${before} "}" # not echo: the word may be -n
 }
 
-# Print "index start length count" for the word chosen from history entry $1
-# (a negative offset), then the whole text of the entry. The word is word $2,
-# or the last one if $2 is empty or too high; start and length locate it in the
-# text, and count is the number of words.
+# Print "index start length count current size..." for the word chosen from
+# history entry $1 (a negative offset), then the texts those sizes belong to,
+# a newline after each: up to $3 older entries, the entry itself (number
+# `current` of them, from 0), and up to $3 newer ones. The word is word $2, or
+# the last one if $2 is empty or too high; start and length locate it in the
+# entry's text, and count is the number of words.
 # Only call this in a command substitution. In a key binding `history -p`
 # deletes the newest entry before expanding, unless `history -s` ran first, and
 # in a command substitution `history -s` adds its entry without deleting one.
 __yank_any_word() {
-    local event text word rest index=$2
-    local -i count=0 pos=0
-    local -a starts lengths
+    local IFS=' ' nl=$'\n' event text word rest index=$2 texts=''
+    local -i count=0 pos=0 offset current=0
+    local -a starts lengths sizes
     unset HISTCONTROL HISTIGNORE # so that the next line always adds an entry
     history -s __yank_any_word
     event="!-$((1 - $1))" # one further back, to skip the entry just added
@@ -63,33 +70,28 @@ __yank_any_word() {
     done
     ((count > 0)) || return 1
     [[ -z ${index} ]] || ((index >= count)) && index=$((count - 1))
-    echo "${index} ${starts[index]} ${lengths[index]} ${count}"
-    printf '%s\n' "${text}"
+
+    for ((offset = $1 - $3; offset <= $1 + $3 && offset < 0; offset++)); do
+        rest=${text}
+        if ((offset != $1)); then
+            rest=$(history -p "!-$((1 - offset))" 2>/dev/null) || continue
+            ((offset < $1)) && ((current++))
+        fi
+        sizes+=("${#rest}")
+        texts+="${rest}${nl}"
+    done
+    echo "${index} ${starts[index]} ${lengths[index]} ${count} ${current} ${sizes[*]}"
+    printf '%s' "${texts}"
 }
 
-# Show text $1 above the prompt, with the $3 characters from offset $2
-# highlighted, in place of whatever this function showed before. Bash clears
-# the prompt before a key binding runs and redraws it below what was printed.
-__yank_any_show() {
-    local text=$1 nl=$'\n' chunk out=''
-    local -i cols=${COLUMNS:-80} start=$2 end=$(($2 + $3))
-    local -i width from=0 to line_end w i n max rows=0 current=0 first last hs he
-    local -a previous froms tos widths
-
-    # Go back up over the rows shown last time. Their widths are remembered
-    # instead of their number in case the terminal was resized and rewrapped.
-    IFS=' ' read -ra previous <<<"${__YANK_ANY_SHOWN}"
-    for w in "${previous[@]}"; do
-        ((rows += w > cols ? (w + cols - 1) / cols : 1))
-    done
-    ((rows > 0)) && printf -v out '\e[%dA' "${rows}"
-    out+=$'\e[J'
-
-    # Break the text into rows here, one column short of the terminal's width,
-    # so that the terminal never wraps and the number of rows is known. Other
-    # control characters would move the cursor, so they become spaces.
-    text=${text//[^[:print:]${nl}]/ }
-    width=$((cols > 2 ? cols - 1 : 1))
+# Break text $1 into rows of at most ${width} columns, so that the terminal
+# never wraps them and the number of rows is known. Sets froms, tos and widths:
+# where each row starts and ends in the text, and how wide it is. These three
+# and width are variables of the caller.
+__yank_any_rows() {
+    local text=$1 nl=$'\n' chunk
+    local -i from=0 to line_end w i
+    froms=() tos=() widths=()
     while ((from <= ${#text})); do
         chunk=${text:from}
         chunk=${chunk%%"${nl}"*}
@@ -108,52 +110,143 @@ __yank_any_show() {
                 done
             fi
             froms+=("${from}") tos+=("${to}") widths+=("${w}")
-            ((from <= start)) && current=$((${#froms[@]} - 1))
             from=${to}
             ((from < line_end)) || break
         done
         from=$((line_end + 1))
     done
+}
 
-    # Too tall for half the screen: show only the rows around the word.
-    n=${#froms[@]}
-    max=$((${LINES:-24} / 2 > 3 ? ${LINES:-24} / 2 : 3))
-    first=0
-    last=$((n - 1))
-    if ((n > max)); then
-        first=$((current - (max - 2) / 2))
-        ((first > n - (max - 2))) && first=$((n - (max - 2)))
+# Show a preview above the prompt, in place of the one shown before: the
+# command in use with the word at offset $1, $2 characters long, highlighted,
+# and its neighbours in the history dimmed around it. The texts follow from $4,
+# oldest first; $3 is the number of the command in use among them, from 0.
+# Bash clears the prompt before a key binding runs and redraws it below what
+# was printed.
+__yank_any_show() {
+    local nl=$'\n' dim=$'\e[2m' reverse=$'\e[7m' plain=$'\e[m' text row out=''
+    local -i cols=${COLUMNS:-80} start=$1 end=$(($1 + $2)) current=$3
+    shift 3
+    local -i width body left rows=0 border=1 first=0 last line=0 total w i j n hs he step
+    local -a texts=("$@") previous froms tos widths take shown=() shown_widths=()
+    [[ ${YANK_ANY_BORDER:-1} == 0 ]] && border=0
+
+    # Go back up over the rows shown last time. Their widths are remembered
+    # instead of their number in case the terminal was resized and rewrapped.
+    IFS=' ' read -ra previous <<<"${__YANK_ANY_SHOWN}"
+    for w in "${previous[@]}"; do
+        ((rows += w > cols ? (w + cols - 1) / cols : 1))
+    done
+    ((rows > 0)) && printf -v out '\e[%dA' "${rows}"
+    out+=$'\e[J'
+
+    # Rows are one column short of the terminal's width. Control characters
+    # other than newlines would move the cursor, so they become spaces.
+    width=$((cols > 2 ? cols - 1 : 1))
+    texts=("${texts[@]//[^[:print:]${nl}]/ }")
+
+    # The whole preview may take half the screen. The command in use comes
+    # first: if it is too tall, only the rows around the word are shown.
+    body=$((${LINES:-24} / 2 - 2 * border))
+    ((body < 3)) && body=3
+    __yank_any_rows "${texts[current]}"
+    total=${#froms[@]}
+    last=$((total - 1))
+    for ((i = 0; i < total; i++)); do
+        ((froms[i] <= start)) && line=${i}
+    done
+    if ((total > body)); then
+        first=$((line - (body - 2) / 2))
+        ((first > total - (body - 2))) && first=$((total - (body - 2)))
         ((first < 0)) && first=0
-        last=$((first + max - 3))
+        last=$((first + body - 3))
+    fi
+    left=$((body - (last - first + 1) - (first > 0) - (last < total - 1)))
+
+    # The neighbours share what is left, the nearest first, three rows each at
+    # most.
+    for ((step = 1; left > 0 && (current - step >= 0 || current + step < ${#texts[@]}); step++)); do
+        for i in $((current - step)) $((current + step)); do
+            ((i >= 0 && i < ${#texts[@]} && left > 0)) || continue
+            __yank_any_rows "${texts[i]}"
+            n=${#froms[@]}
+            ((n > 3)) && n=3
+            ((n > left)) && n=${left}
+            take[i]=${n}
+            ((left -= n))
+        done
+    done
+
+    if ((border)); then
+        printf -v row '%*s' "${width}" ''
+        shown+=("${dim}${row// /─}${plain}")
+        shown_widths+=("${width}")
+    fi
+    for ((i = 0; i < ${#texts[@]}; i++)); do
+        text=${texts[i]}
+        ((i == current || ${take[i]:-0} > 0)) || continue
+        __yank_any_rows "${text}"
+        if ((i != current)); then
+            for ((j = 0; j < take[i]; j++)); do
+                row=${text:froms[j]:tos[j] - froms[j]}
+                if ((j == take[i] - 1 && take[i] < ${#froms[@]})); then
+                    ((widths[j] >= width)) && row=${row:0:${#row} - 1}
+                    row+='…'
+                fi
+                shown+=("${dim}${row}${plain}")
+                shown_widths+=("${widths[j]}")
+            done
+            continue
+        fi
+        if ((first > 0)); then
+            shown+=("${dim}…${plain}")
+            shown_widths+=(1)
+        fi
+        for ((j = first; j <= last; j++)); do
+            hs=$((start < froms[j] ? froms[j] : start > tos[j] ? tos[j] : start))
+            he=$((end < froms[j] ? froms[j] : end > tos[j] ? tos[j] : end))
+            shown+=("${text:froms[j]:hs - froms[j]}${reverse}${text:hs:he - hs}${plain}${text:he:tos[j] - he}")
+            shown_widths+=("${widths[j]}")
+        done
+        if ((last < total - 1)); then
+            shown+=("${dim}…${plain}")
+            shown_widths+=(1)
+        fi
+    done
+    if ((border)); then
+        shown+=("${shown[0]}")
+        shown_widths+=("${width}")
     fi
 
     __YANK_ANY_SHOWN=
-    if ((first > 0)); then
-        out+=$'\e[2m…\e[m\n'
-        __YANK_ANY_SHOWN+='1 '
-    fi
-    for ((i = first; i <= last; i++)); do
-        from=${froms[i]}
-        to=${tos[i]}
-        hs=$((start < from ? from : start > to ? to : start))
-        he=$((end < from ? from : end > to ? to : end))
-        out+="${text:from:hs - from}"$'\e[7m'"${text:hs:he - hs}"$'\e[m'"${text:he:to - he}${nl}"
-        __YANK_ANY_SHOWN+="${widths[i]} "
+    for ((i = 0; i < ${#shown[@]}; i++)); do
+        out+="${shown[i]}${nl}"
+        __YANK_ANY_SHOWN+="${shown_widths[i]} "
     done
-    if ((last < n - 1)); then
-        out+=$'\e[2m…\e[m\n'
-        __YANK_ANY_SHOWN+='1 '
-    fi
     printf '%s' "${out}" >&2
 }
 
 __yank_any_insert() { # $1: history offset, $2: wanted word index
     local out text arg index start length count
-    out=$(__yank_any_word "$1" "$2") || return 1
-    IFS=' ' read -r index start length count <<<"${out%%$'\n'*}"
-    text=${out#*$'\n'}
+    local -i context=0 i pos=0
+    local -a fields texts
+    if [[ ${YANK_ANY_PREVIEW:-1} != 0 ]]; then
+        context=${YANK_ANY_CONTEXT:-2}
+        ((context < 0)) && context=0
+    fi
+    out=$(__yank_any_word "$1" "$2" "${context}") || return 1
+    IFS=' ' read -ra fields <<<"${out%%$'\n'*}"
+    out=${out#*$'\n'}
+    for ((i = 5; i < ${#fields[@]}; i++)); do
+        texts+=("${out:pos:fields[i]}")
+        pos+=$((fields[i] + 1))
+    done
+    index=${fields[0]} start=${fields[1]} length=${fields[2]} count=${fields[3]}
+    text=${texts[fields[4]]}
     arg=${text:start:length}
-    __yank_any_show "${text}" "${start}" "${length}"
+    if [[ ${YANK_ANY_PREVIEW:-1} != 0 ]]; then
+        __yank_any_show "${start}" "${length}" "${fields[4]}" "${texts[@]}"
+    fi
     __YANK_ANY_CMD_INDEX=$1
     __YANK_ANY_ARG_TARGET_INDEX=$2
     __YANK_ANY_ARG_INDEX=${index}

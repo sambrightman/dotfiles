@@ -64,23 +64,40 @@ Words are split the way bash history expansion splits them (`!:0`, `!:1`, …),
 so a quoted string is one word and operators such as `|` and `>` are words of
 their own. Words are inserted exactly as they were typed, quotes included.
 
-## The display
+## The preview
 
-On the first press the command in use is printed above the prompt, with the
-current word in reverse video. Later presses replace it in place.
+On the first press a preview is printed above the prompt: the command in use
+with the current word in reverse video, its neighbours in the history dimmed
+around it, and a rule above and below. Later presses replace it in place.
 
 ```
+───────────────────────────────────────────────
+cp -r src/app build/out
 tar czf backup.tgz [notes.txt] photos
+git status
+───────────────────────────────────────────────
 $ ls notes.txt
 ```
 
-- The command is shown as it was typed: original spacing, and real line breaks
-  for multi-line commands.
+- Commands are shown as they were typed: original spacing, and real line
+  breaks for multi-line commands.
 - Long commands are broken into rows, one column short of the terminal width.
   A word that crosses a row break is highlighted on both rows.
-- A command that would need more than half the screen is cut to a window of
-  rows around the current word, with a dim `…` row where text is left out.
-- The display stays in the scrollback after the command is run.
+- The whole preview takes at most half the screen. The command in use comes
+  first: if it is too tall on its own, it is cut to a window of rows around
+  the current word, with a dim `…` row where text is left out.
+- The neighbours share the rows that are left, the nearest first. Each gets at
+  most three rows, and ends in `…` if it is longer.
+- The preview stays in the scrollback after the command is run.
+
+Three variables change it. They are read on every key press, so they can be
+set in a running shell as well as in a startup file:
+
+| Variable             | Effect                                             |
+|----------------------|----------------------------------------------------|
+| `YANK_ANY_PREVIEW=0` | No preview at all; the keys still work             |
+| `YANK_ANY_CONTEXT=N` | Show N commands either side (default 2, 0 for none) |
+| `YANK_ANY_BORDER=0`  | No rule above and below                            |
 
 ## Turning it off
 
@@ -109,9 +126,10 @@ The keys are bound with `bind -x` to shell functions, which edit
 | `__yank_any_command_cycle_*`   | `M-.` and `M->`: choose the command                          |
 | `__yank_any_argument_cycle*`   | `M-,` and `M-<`: choose the word                             |
 | `__yank_any_insert`            | Look the word up, show the command, replace the text in the line |
-| `__yank_any_word`              | Runs in a subshell: find the word and where it sits in the command |
+| `__yank_any_word`              | Runs in a subshell: find the word, where it sits in the command, and the neighbouring commands |
 | `__yank_any_nth`               | Fetch one word by number                                     |
-| `__yank_any_show`              | Draw the command above the prompt                            |
+| `__yank_any_show`              | Draw the preview above the prompt                            |
+| `__yank_any_rows`              | Break a command into rows that fit the terminal              |
 
 State lives in `__YANK_ANY_*` variables and is reset by a list of assignments
 appended to `PROMPT_COMMAND`.
@@ -176,7 +194,8 @@ that the commands that were run are still in the history.
   the rows already shown. In a terminal that truncates them instead, the next
   press can erase a row or two of earlier output.
 - Tabs and other control characters inside a command are shown as spaces.
-- Each lookup forks once per word of the command: about 26 ms for a 61-word
-  command, unnoticeable for ordinary ones.
+- Each lookup forks once per word of the command, and once per neighbouring
+  command shown: about 26 ms for a 61-word command, unnoticeable for ordinary
+  ones.
 - The display left in the scrollback is not removed when the command runs;
   bash offers no hook between Enter and execution that could do it cleanly.

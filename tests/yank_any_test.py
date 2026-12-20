@@ -12,6 +12,7 @@ Nothing here can reach your own history: each bash gets an environment with
 nothing in it but a temporary HOME, and a HISTFILE inside that directory.
 """
 
+import codecs
 import fcntl
 import os
 import pty
@@ -40,6 +41,8 @@ BASH_VERSION = tuple(
 )
 PROMPT = "P> "
 PROFILE_PROMPT = "]$ "  # how the prompt ends when run(profile=True)
+PLAIN = "YANK_ANY_CONTEXT=0\nYANK_ANY_BORDER=0\n"  # the command in use and nothing else
+RULE = "‹" + "─" * 79 + "›"  # the border at 80 columns
 
 
 def profile_settings():
@@ -73,7 +76,8 @@ class Resize:
 class Screen:
     """Just enough of a terminal to see what bash and yank-any draw.
 
-    Text in reverse video is wrapped in « and ». An escape sequence it does not
+    Text in reverse video is wrapped in « and », dim text in ‹ and ›. An escape
+    sequence it does not
     know raises, so that a test cannot pass by ignoring output.
     """
 
@@ -81,7 +85,7 @@ class Screen:
         self.cols, self.lines = cols, lines
         self.rows = [[]]
         self.row = self.col = self.bottom = 0
-        self.reverse = False
+        self.style = ""  # "", "reverse" or "dim"
 
     def _top(self):
         return max(0, self.bottom - self.lines + 1)
@@ -99,7 +103,7 @@ class Screen:
         row = self.rows[self.row]
         while len(row) <= self.col:
             row.append((" ", False))
-        row[self.col] = (char, self.reverse)
+        row[self.col] = (char, self.style)
         self.col += 1
 
     def _escape(self, arg, command):
@@ -122,7 +126,7 @@ class Screen:
             for row in self.rows[self._top() :]:
                 row.clear()
         elif command == "m" and arg in ("", "0", "2", "7"):
-            self.reverse = arg == "7"
+            self.style = {"7": "reverse", "2": "dim"}.get(arg, "")
         elif command in "hl" and arg.startswith("?"):
             pass  # modes such as bracketed paste
         else:
@@ -153,19 +157,20 @@ class Screen:
         """The rows from the top of the scrollback, without trailing spaces."""
         result = []
         for row in self.rows:
-            line, on = "", False
-            for char, reverse in row:
-                if reverse != on:
-                    line += "«" if reverse else "»"
-                    on = reverse
+            line, on = "", ""
+            marks = {"reverse": "«»", "dim": "‹›"}
+            for char, style in row + [("", "")]:
+                if style != on:
+                    line += (marks[on][1] if on else "") + (marks[style][0] if style else "")
+                    on = style
                 line += char
-            result.append((line + ("»" if on else "")).rstrip())
+            result.append(line.rstrip())
         while result and result[-1] == "":
             result.pop()
         return result
 
 
-def run(steps, cols=80, lines=24, histcontrol="ignoreboth", histignore="", profile=False):
+def run(steps, cols=80, lines=24, histcontrol="ignoreboth", histignore="", profile=False, settings=""):
     """Type the steps into a fresh bash; return (screen rows, history listing).
 
     A string ending in Enter or Ctrl-C is waited for until the next prompt.
@@ -174,6 +179,7 @@ def run(steps, cols=80, lines=24, histcontrol="ignoreboth", histignore="", profi
 
     With profile=True the shell has the settings from .bash_profile, another
     hook in PROMPT_COMMAND, and a prompt that runs commands, like the real one.
+    settings is shell code that sets the YANK_ANY_* variables.
     """
     prompt = PROFILE_PROMPT if profile else PROMPT
     with tempfile.TemporaryDirectory() as tmp:
@@ -184,7 +190,7 @@ def run(steps, cols=80, lines=24, histcontrol="ignoreboth", histignore="", profi
                     profile_settings()
                     + "__hook() { :; }\n"
                     + "PROMPT_COMMAND+=';__hook'\n"
-                    + """PS1='$(echo "(venv)")[\\u@\\h \\W$(echo " (master)")]\\$ '\n"""
+                    + """PS1='$(echo "(venv)")[\\u@\\h \\W$(echo " (master)")]$ '\n"""
                 )
             else:
                 handle.write(
@@ -194,7 +200,7 @@ def run(steps, cols=80, lines=24, histcontrol="ignoreboth", histignore="", profi
                     "unset HISTTIMEFORMAT\n"
                     "PROMPT_COMMAND='history -a'\n"
                 )
-            handle.write(f"HISTFILE='{tmp}/history'\nsource '{SCRIPT}'\n")
+            handle.write(f"HISTFILE='{tmp}/history'\n{settings}source '{SCRIPT}'\n")
         env = {
             "TERM": "xterm-256color",
             "LC_ALL": "en_US.UTF-8",
@@ -206,6 +212,7 @@ def run(steps, cols=80, lines=24, histcontrol="ignoreboth", histignore="", profi
             os.chdir(tmp)
             os.execve(BASH, [BASH, "--noprofile", "--rcfile", rcfile, "-i"], env)
         output = ""
+        decoder = codecs.getincrementaldecoder("utf-8")()  # a read may end inside a character
         try:
             fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", lines, cols, 0, 0))
 
@@ -216,7 +223,7 @@ def run(steps, cols=80, lines=24, histcontrol="ignoreboth", histignore="", profi
                 while time.time() < deadline:
                     quiet = 0.03 if until_prompt else 0.25
                     if select.select([master], [], [], quiet)[0]:
-                        output += os.read(master, 65536).decode()
+                        output += decoder.decode(os.read(master, 65536))
                     elif not until_prompt:
                         return
                     elif len(output) > start and output.endswith(prompt):
@@ -254,6 +261,7 @@ def commands(*lines):
 class YankAnyTest(unittest.TestCase):
     maxDiff = None
     supported = True  # these tests are for a bash that yank-any supports
+    settings = ""  # the YANK_ANY_* settings, unless a test gives its own
 
     @classmethod
     def setUpClass(cls):
@@ -262,6 +270,7 @@ class YankAnyTest(unittest.TestCase):
 
     def check_line(self, steps, expected, **options):
         """The line being edited (the last row) is the prompt plus expected."""
+        options.setdefault("settings", self.settings)
         screen, history = run(steps, **options)
         if options.get("profile"):
             self.assertTrue(screen[-1].startswith("(venv)["), screen[-1])
@@ -273,6 +282,7 @@ class YankAnyTest(unittest.TestCase):
 
     def check_screen(self, steps, expected, **options):
         """The last rows of the screen are exactly the expected ones."""
+        options.setdefault("settings", self.settings)
         screen, history = run(steps, **options)
         self.assertEqual(screen[-len(expected) :], expected, "\n".join(screen))
         self.check_history(steps, history)
@@ -419,7 +429,9 @@ class Insertion(YankAnyTest):
 
 
 class Display(YankAnyTest):
-    """What is shown above the prompt."""
+    """How the command in use is drawn above the prompt."""
+
+    settings = PLAIN
 
     LONG = "echo " + " ".join(f"word{number:02d}" for number in range(1, 13))  # 88 characters
     TALL = "echo " + " ".join(f"w{number:03d}" for number in range(1, 61))  # 305 characters
@@ -545,7 +557,7 @@ class Display(YankAnyTest):
             commands(self.TALL) + ["ls " + PREV],
             [
                 "w057 w058 w059 w060",
-                "…",
+                "‹…›",
                 "w039 w040 w041 w042 w043 w044 w045 w046",
                 " w047 w048 w049 w050 w051 w052 w053 w05",
                 "4 w055 w056 w057 w058 w059 «w060»",
@@ -563,7 +575,7 @@ class Display(YankAnyTest):
                 "echo w001 «w002» w003 w004 w005 w006 w007",
                 " w008 w009 w010 w011 w012 w013 w014 w01",
                 "5 w016 w017 w018 w019 w020 w021 w022 w0",
-                "…",
+                "‹…›",
                 "P> ls w002",
             ],
             cols=40,
@@ -575,11 +587,11 @@ class Display(YankAnyTest):
             commands(self.TALL) + ["ls " + PREV + LEFT * 24],
             [
                 "w057 w058 w059 w060",
-                "…",
+                "‹…›",
                 "23 w024 w025 w026 w027 w028 w029 w030 w",
                 "031 w032 w033 w034 w035 «w036» w037 w038",
                 "w039 w040 w041 w042 w043 w044 w045 w046",
-                "…",
+                "‹…›",
                 "P> ls w036",
             ],
             cols=40,
@@ -633,6 +645,120 @@ class Display(YankAnyTest):
         )
 
 
+class Preview(YankAnyTest):
+    """The border, the neighbouring commands, and the settings for them."""
+
+    def test_default(self):
+        self.check_screen(
+            commands(*HISTORY) + ["echo X:" + PREV * 2],
+            [
+                "c 1 c2 c3 c4",
+                RULE,
+                "‹echo a1 a2 a3›",
+                "echo b1 «b2»",
+                '‹echo "c 1" c2 c3 c4›',
+                RULE,
+                "P> echo X:b2",
+            ],
+        )
+
+    def test_newest_command_has_nothing_after_it(self):
+        self.check_screen(
+            commands(*HISTORY) + ["echo X:" + PREV],
+            ["c 1 c2 c3 c4", RULE, "‹echo a1 a2 a3›", "‹echo b1 b2›", 'echo "c 1" c2 c3 «c4»', RULE, "P> echo X:c4"],
+        )
+
+    def test_oldest_command_has_nothing_before_it(self):
+        self.check_screen(
+            commands(*HISTORY) + ["echo X:" + PREV * 3 + LEFT],
+            ["c 1 c2 c3 c4", RULE, "echo a1 «a2» a3", "‹echo b1 b2›", '‹echo "c 1" c2 c3 c4›', RULE, "P> echo X:a2"],
+        )
+
+    def test_replaced_in_place(self):
+        self.check_screen(
+            commands(*HISTORY) + ["echo X:" + PREV * 3 + NEXT + RIGHT],
+            ["c 1 c2 c3 c4", RULE, "‹echo a1 a2 a3›", "«echo» b1 b2", '‹echo "c 1" c2 c3 c4›', RULE, "P> echo X:echo"],
+        )
+
+    def test_one_command_of_context(self):
+        self.check_screen(
+            commands("echo z", *HISTORY, "echo d1") + ["echo X:" + PREV * 3],
+            ["d1", RULE, "‹echo a1 a2 a3›", "echo b1 «b2»", '‹echo "c 1" c2 c3 c4›', RULE, "P> echo X:b2"],
+            settings="YANK_ANY_CONTEXT=1\n",
+        )
+
+    def test_no_context(self):
+        self.check_screen(
+            commands(*HISTORY) + ["echo X:" + PREV * 2],
+            ["c 1 c2 c3 c4", RULE, "echo b1 «b2»", RULE, "P> echo X:b2"],
+            settings="YANK_ANY_CONTEXT=0\n",
+        )
+
+    def test_no_border(self):
+        self.check_screen(
+            commands(*HISTORY) + ["echo X:" + PREV * 2],
+            ["c 1 c2 c3 c4", "‹echo a1 a2 a3›", "echo b1 «b2»", '‹echo "c 1" c2 c3 c4›', "P> echo X:b2"],
+            settings="YANK_ANY_BORDER=0\n",
+        )
+
+    def test_no_preview(self):
+        self.check_screen(
+            commands(*HISTORY) + ["echo X:" + PREV * 2 + LEFT],
+            ['P> echo "c 1" c2 c3 c4', "c 1 c2 c3 c4", "P> echo X:b1"],
+            settings="YANK_ANY_PREVIEW=0\n",
+        )
+
+    def test_preview_switched_off_later(self):
+        steps = commands(*HISTORY, "YANK_ANY_PREVIEW=0") + ["echo X:" + PREV * 3]
+        self.check_screen(steps, ["P> YANK_ANY_PREVIEW=0", "P> echo X:b2"])
+
+    def test_multi_line_and_long_context(self):
+        long = "echo " + " ".join(f"w{number:03d}" for number in range(1, 41))  # 205 characters
+        self.check_screen(
+            commands('echo "one\ntwo" three', "echo mid", long) + [": " + PREV * 2],
+            [
+                "‹" + "─" * 39 + "›",
+                '‹echo "one›',
+                '‹two" three›',
+                "echo «mid»",
+                "‹echo w001 w002 w003 w004 w005 w006 w007›",
+                "‹ w008 w009 w010 w011 w012 w013 w014 w01›",
+                "‹5 w016 w017 w018 w019 w020 w021 w022 w…›",
+                "‹" + "─" * 39 + "›",
+                "P> : mid",
+            ],
+            cols=40,
+        )
+
+    def test_short_screen(self):
+        # Ten lines leave five rows: the borders, the command, and the two
+        # nearest neighbours.
+        self.check_screen(
+            commands("echo z1", "echo z2", *HISTORY, "echo d1", "echo d2") + ["echo X:" + PREV * 4],
+            ["d2", RULE, "‹echo a1 a2 a3›", "echo b1 «b2»", '‹echo "c 1" c2 c3 c4›', RULE, "P> echo X:b2"],
+            lines=10,
+        )
+
+    def test_tall_command_comes_first(self):
+        # Twelve lines leave four rows inside the borders: three for the
+        # command in use, cut down, and one for its nearest neighbour.
+        self.check_screen(
+            commands("echo s1", Display.TALL, "echo s2") + ["ls " + PREV * 2],
+            [
+                "s2",
+                "‹" + "─" * 39 + "›",
+                "‹echo s1›",
+                "‹…›",
+                " w047 w048 w049 w050 w051 w052 w053 w05",
+                "4 w055 w056 w057 w058 w059 «w060»",
+                "‹" + "─" * 39 + "›",
+                "P> ls w060",
+            ],
+            cols=40,
+            lines=12,
+        )
+
+
 class Disable(YankAnyTest):
     def test_disable_restores_the_default_keys(self):
         steps = commands(*HISTORY, "__yank_any_disable") + ["echo X:" + PREV + PREV]
@@ -649,11 +775,11 @@ class ProfileSettings(YankAnyTest):
                 self.check_line(Insertion.START + steps, expected, profile=True)
 
     def test_display(self):
-        screen, _ = run(commands(*HISTORY) + ["echo X:" + PREV + LEFT], profile=True)
+        screen, _ = run(commands(*HISTORY) + ["echo X:" + PREV + LEFT], profile=True, settings=PLAIN)
         self.assertEqual(screen[-2], 'echo "c 1" c2 «c3» c4')
 
     def test_display_of_a_long_command(self):
-        screen, _ = run(commands(Display.LONG) + ["ls " + PREV + PREV], profile=True)
+        screen, _ = run(commands(Display.LONG) + ["ls " + PREV + PREV], profile=True, settings=PLAIN)
         long = Display.LONG
         self.assertEqual(screen[-3:-1], [long[:79].rstrip(), long[79:].replace("word12", "«word12»")])
         self.assertTrue(screen[-1].endswith("$ ls word12"), screen[-1])
