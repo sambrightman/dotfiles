@@ -59,7 +59,28 @@ model_part=""
 # --- Context: used/size and a percentage, coloured by how full it is ---------
 # Tokens as "75k" below a million, "1.2M" above. The percentage is the one
 # Claude Code gives, or worked out from the token counts on older versions.
-read -r used size pct < <(echo "$input" | jq -r '
+# Claude Code's is of the auto-compact window (/autocompact), which it does
+# not pass; context_window_size is the model's full window. So the size is
+# the first of these within a point of the percentage: the one configured,
+# the known "auto" default, the full window. If none is, it is worked back
+# from the percentage to the nearest 1% of the full window, as "~500k".
+# Seeing that "~" in ordinary sessions means "auto" has probably changed:
+# check with /autocompact and update auto_window. It is also right for
+# --autocompact, managed settings, or a window raised for one conversation.
+auto_window=400000
+model_id=$(echo "$input" | jq -r '.model.id // empty | sub("\\[1m\\]$"; "")')
+project=$(echo "$input" | jq -r '.workspace.project_dir // .cwd')
+configured=$CLAUDE_CODE_AUTO_COMPACT_WINDOW
+for settings in "$project/.claude/settings.local.json" "$project/.claude/settings.json" ~/.claude/settings.json; do
+  [ -z "$configured" ] && [ -f "$settings" ] && configured=$(jq -r --arg id "$model_id" \
+    '.modelSettings[$id].autoCompactWindow // .autoCompactWindow // empty' "$settings" 2>/dev/null)
+done
+case $configured in
+  *[kK]) configured=${configured%?}000 ;;
+  *[mM]) configured=${configured%?}000000 ;;
+esac
+[[ $configured =~ ^[1-9][0-9]*$ ]] || configured=0  # unset, or "auto"
+read -r used size pct < <(echo "$input" | jq -r --argjson configured "$configured" --argjson auto "$auto_window" '
   def k: if . >= 1000000 then ((. / 100000 | floor) / 10 | tostring) + "M"
          elif . >= 1000 then ((. / 1000 | round) | tostring) + "k"
          else tostring end;
@@ -68,8 +89,17 @@ read -r used size pct < <(echo "$input" | jq -r '
      // (($c.current_usage // {}) | ((.input_tokens // 0) + (.cache_creation_input_tokens // 0) + (.cache_read_input_tokens // 0)))) as $used
   | ($c.context_window_size // 0) as $size
   | ($c.used_percentage // (if $size > 0 then $used * 100 / $size else null end)) as $pct
+  | ($c.used_percentage // null | if . == null then null else round end) as $p
+  | (if $p == null then (if $size > 0 then ($size | k) else "?" end)
+     else ([$configured, $auto, $size | select(. > 0) | if $size > 0 then [., $size] | min else . end]
+           | map(select(($used * 100 / . - $p | fabs) < 1)) | first) as $known
+       | (if $size > 0 then $size / 100 else 10000 end) as $step
+       | if $known then ($known | k)
+         elif $p > 0 then "~" + ($used * 100 / $p / $step | round * $step | k)
+         else "?" end
+     end) as $window
   | if $c == null then empty
-    else [($used | k), (if $size > 0 then ($size | k) else "?" end), (if $pct == null then "?" else ($pct | round | tostring) end)] | join(" ")
+    else [($used | k), $window, (if $pct == null then "?" else ($pct | round | tostring) end)] | join(" ")
     end' 2>/dev/null)
 context_part=""
 if [ -n "$pct" ]; then
