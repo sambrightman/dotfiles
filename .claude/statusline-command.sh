@@ -204,11 +204,53 @@ done < <(echo "$input" | jq -r --argjson now "$now" --argjson usage "${usage:-nu
      (if $out != null and $out > $window / 10 then ($out | floor | tostring) else "-" end)]
   | join(" ")' 2>/dev/null)
 
+# --- Plan renewal: in the last week before it -------------------------------
+# The day of the month, kept out of this repository in renewal_file and set
+# by hand from the claude.ai billing page: no endpoint that Claude Code's
+# login reaches gives it. Until the file exists, subscribers are shown how to
+# make it, as a status line cannot ask; an empty file shows nothing.
+# The terms want cancellation 24 hours before the last day of the period,
+# which is the day before renewal: two days ahead. "✗ ≤13th" is that day.
+renewal_file="$HOME/.config/claude-statusline/renewal-day"
+renewal_day=$(cat "$renewal_file" 2>/dev/null)
+ordinal() {  # day of the month -> "1st", "2nd", "3rd", "4th"
+  case $1 in
+    1|21|31) echo "${1}st" ;;
+    2|22) echo "${1}nd" ;;
+    3|23) echo "${1}rd" ;;
+    *) echo "${1}th" ;;
+  esac
+}
+renewal() {  # epoch seconds -> "£ ↻15th Dec, ✗ ≤13th", or nothing
+  [[ $renewal_day =~ ^([1-9]|[12][0-9]|3[01])$ ]] || return
+  local first last day due left
+  # Noon throughout, so that a clock change can't move the day.
+  local today=$(date -j -r "$1" -v12H -v0M -v0S +%s)
+  for months in 0 1; do
+    first=$(date -j -r "$today" -v1d -v+${months}m +%s)
+    last=$(date -j -r "$first" -v+1m -v-1d +%-d)
+    day=$(( renewal_day < last ? renewal_day : last ))
+    due=$(date -j -r "$first" -v${day}d +%s)
+    [ "$due" -ge "$today" ] && break
+  done
+  left=$(( (due - today + 43200) / 86400 ))
+  [ "$left" -gt 7 ] && return
+  if [ "$left" -eq 0 ]; then echo "£ ↻today"
+  elif [ "$left" -eq 1 ]; then echo "£ ↻tomorrow"
+  elif [ "$left" -eq 2 ]; then echo "£ ↻$(ordinal "$day") $(date -j -r "$due" +%b), ✗ today"
+  else echo "£ ↻$(ordinal "$day") $(date -j -r "$due" +%b), ✗ ≤$(ordinal "$(date -j -r "$due" -v-2d +%-d)")"; fi
+}
+renewal_part=$(renewal "$now")
+if [ ! -f "$renewal_file" ] && echo "$input" | jq -e '.rate_limits' >/dev/null 2>&1; then
+  renewal_part="£ ↻? echo DAY > ${renewal_file/#$HOME/\~}"
+fi
+[ -n "$renewal_part" ] && renewal_part=" ${dim}·${reset} ${yellow}${renewal_part}${reset}"
+
 # No nyan cat: Claude Code lays the status line out cell by cell and keeps
 # only colours and links from the script's output, so a picture cannot be
 # shown, and a text cat was not wanted.
 
-printf '%s%s%s%s%s\n' "$prompt" "$model_part" "$context_part" "$cache_part" "$limits_part"
+printf '%s%s%s%s%s%s\n' "$prompt" "$model_part" "$context_part" "$cache_part" "$limits_part" "$renewal_part"
 
 # --- Second line: GitHub, Xcode Cloud, TestFlight and the App Store ---------
 # From a cache that statusline-services.py refreshes in the background, so
