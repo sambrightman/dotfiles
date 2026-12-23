@@ -204,13 +204,14 @@ done < <(echo "$input" | jq -r --argjson now "$now" --argjson usage "${usage:-nu
      (if $out != null and $out > $window / 10 then ($out | floor | tostring) else "-" end)]
   | join(" ")' 2>/dev/null)
 
-# --- Plan renewal: in the last week before it -------------------------------
+# --- Plan renewal, and in the last week before it the last day to cancel ----
 # The day of the month, kept out of this repository in renewal_file and set
 # by hand from the claude.ai billing page: no endpoint that Claude Code's
 # login reaches gives it. Until the file exists, subscribers are shown how to
 # make it, as a status line cannot ask; an empty file shows nothing.
 # The terms want cancellation 24 hours before the last day of the period,
 # which is the day before renewal: two days ahead. "✗ ≤13th" is that day.
+# Yellow in the week before renewal, red on the last day to cancel, else green.
 renewal_file="$HOME/.config/claude-statusline/renewal-day"
 renewal_day=$(cat "$renewal_file" 2>/dev/null)
 ordinal() {  # day of the month -> "1st", "2nd", "3rd", "4th"
@@ -234,17 +235,17 @@ renewal() {  # epoch seconds -> "£ ↻15th Dec, ✗ ≤13th", or nothing
     [ "$due" -ge "$today" ] && break
   done
   left=$(( (due - today + 43200) / 86400 ))
-  [ "$left" -gt 7 ] && return
-  if [ "$left" -eq 0 ]; then echo "£ ↻today"
-  elif [ "$left" -eq 1 ]; then echo "£ ↻tomorrow"
-  elif [ "$left" -eq 2 ]; then echo "£ ↻$(ordinal "$day") $(date -j -r "$due" +%b), ✗ today"
-  else echo "£ ↻$(ordinal "$day") $(date -j -r "$due" +%b), ✗ ≤$(ordinal "$(date -j -r "$due" -v-2d +%-d)")"; fi
+  if [ "$left" -eq 0 ]; then echo "${green}£ ↻today"
+  elif [ "$left" -eq 1 ]; then echo "${green}£ ↻tomorrow"
+  elif [ "$left" -gt 7 ]; then echo "${green}£ ↻$(ordinal "$day") $(date -j -r "$due" +%b)"
+  elif [ "$left" -eq 2 ]; then echo "${red}£ ↻$(ordinal "$day") $(date -j -r "$due" +%b), ✗ today"
+  else echo "${yellow}£ ↻$(ordinal "$day") $(date -j -r "$due" +%b), ✗ ≤$(ordinal "$(date -j -r "$due" -v-2d +%-d)")"; fi
 }
 renewal_part=$(renewal "$now")
 if [ ! -f "$renewal_file" ] && echo "$input" | jq -e '.rate_limits' >/dev/null 2>&1; then
-  renewal_part="£ ↻? echo DAY > ${renewal_file/#$HOME/\~}"
+  renewal_part="${red}£ ↻? echo DAY > ${renewal_file/#$HOME/\~}"
 fi
-[ -n "$renewal_part" ] && renewal_part=" ${dim}·${reset} ${yellow}${renewal_part}${reset}"
+[ -n "$renewal_part" ] && renewal_part=" ${dim}·${reset} ${renewal_part}${reset}"
 
 # No nyan cat: Claude Code lays the status line out cell by cell and keeps
 # only colours and links from the script's output, so a picture cannot be
